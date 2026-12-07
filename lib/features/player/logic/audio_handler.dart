@@ -65,6 +65,9 @@ class AudioHandlerConnector extends BaseAudioHandler {
     Map<String, dynamic>? extras,
   ]) async {
     switch (action) {
+      case 'widget_toggle_play_mode':
+        playerCoordinator.togglePlayMode();
+        break;
       case 'favorite':
         final currentMusic = playerCoordinator.currentMusic;
         if (currentMusic != null) {

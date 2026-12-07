@@ -26,8 +26,6 @@ class SettingsState {
   /// 自动过渡：过渡位置与时长按曲目时长推导，忽略 [crossfadeDuration]。
   final bool crossfadeAuto;
   final int preloadSeconds;
-  final String lanSyncMode;
-  final String lanSyncDeviceName;
   final String closeBehavior;
 
   /// 标题过滤开关与用户自定义规则（正则源码）。
@@ -64,8 +62,6 @@ class SettingsState {
     this.crossfadeDuration = 3000,
     this.crossfadeAuto = false,
     this.preloadSeconds = 10,
-    this.lanSyncMode = 'off',
-    this.lanSyncDeviceName = '',
     this.closeBehavior = 'prompt',
     this.titleMetaFilterEnabled = false,
     this.titleFilterRules = const [],
@@ -92,8 +88,6 @@ class SettingsState {
     int? crossfadeDuration,
     bool? crossfadeAuto,
     int? preloadSeconds,
-    String? lanSyncMode,
-    String? lanSyncDeviceName,
     String? closeBehavior,
     bool? titleMetaFilterEnabled,
     List<String>? titleFilterRules,
@@ -119,8 +113,6 @@ class SettingsState {
       crossfadeDuration: crossfadeDuration ?? this.crossfadeDuration,
       crossfadeAuto: crossfadeAuto ?? this.crossfadeAuto,
       preloadSeconds: preloadSeconds ?? this.preloadSeconds,
-      lanSyncMode: lanSyncMode ?? this.lanSyncMode,
-      lanSyncDeviceName: lanSyncDeviceName ?? this.lanSyncDeviceName,
       closeBehavior: closeBehavior ?? this.closeBehavior,
       titleMetaFilterEnabled:
           titleMetaFilterEnabled ?? this.titleMetaFilterEnabled,
@@ -153,8 +145,6 @@ class SettingsState {
       crossfadeDuration: s.crossfadeDuration,
       crossfadeAuto: s.crossfadeAuto,
       preloadSeconds: s.preloadSeconds,
-      lanSyncMode: s.lanSyncMode,
-      lanSyncDeviceName: s.lanSyncDeviceName,
       closeBehavior: s.closeBehavior,
       titleMetaFilterEnabled: s.titleMetaFilterEnabled,
       titleFilterRules: [for (final rule in s.titleFilterRules) rule.source],
@@ -258,17 +248,6 @@ class SettingsNotifier extends Notifier<SettingsState> {
   /// 时长」的不变量由 manager 统一维护。
   Future<void> setPreloadSeconds(int value) async {
     await ref.read(_settingsManagerProvider).setPreloadSeconds(value);
-  }
-
-  /// 委托给 SettingsManager（理由见 [setAutoPlayNext]）：
-  /// LanSyncService 监听 manager 的 notifyListeners 在运行时切换模式。
-  Future<void> setLanSyncMode(String? value) async {
-    if (value == null) return;
-    await ref.read(_settingsManagerProvider).setLanSyncMode(value);
-  }
-
-  Future<void> setLanSyncDeviceName(String value) async {
-    await ref.read(_settingsManagerProvider).setLanSyncDeviceName(value);
   }
 
   /// 委托给 SettingsManager 落盘并刷新其内存缓存：

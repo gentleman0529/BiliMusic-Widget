@@ -3,7 +3,6 @@ name: Flutter Release Build CI/CD
 # 触发条件配置
 on:
   push:
-    branches: [ "main" ]
     tags:
       - 'v*' # 当推送的标签以"v"开头时触发，常用于版本发布
   workflow_dispatch: # 允许手动触发工作流，便于管理和测试
@@ -13,99 +12,31 @@ on:
 env:
   GIT_LFS_SKIP_SMUDGE: '1'
 
+permissions:
+  contents: read
+
 jobs:
-  # 在 Ubuntu 环境中运行，避免了 macOS 的 sed 问题
-  # 更新 pubspec.yaml 中的版本号
-  # 将新版本号作为输出，供其他 job 使用
-  build_env: # 更新pubspec.yaml中的版本号:
+  build_env:
     runs-on: ubuntu-latest
-    # 步骤级输出（$GITHUB_OUTPUT）默认只对同 job 的后续步骤可见；下游 job 想用
-    # needs.build_env.outputs 下的键，必须在 job 上显式映射一次。
     outputs:
-      # 主版本号（pubspec.yaml 的 1.9.2，不带 +build）→ Vela 端 versionName
-      MAIN_VERSION: ${{ steps.update_version_in_pubspec.outputs.MAIN_VERSION }}
-      # 提交数 → Vela 端 versionCode（与 Flutter 端 build number 同源）
-      BUILD_VERSION: ${{ steps.update_version_in_pubspec.outputs.BUILD_VERSION }}
+      MAIN_VERSION: ${{ steps.read_version.outputs.MAIN_VERSION }}
+      BUILD_VERSION: ${{ steps.read_version.outputs.BUILD_VERSION }}
     steps:
-      # 检出代码
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0 # 获取全部历史，以便计算版本号
-
-      # 生成版本号
-      - name: Generate Version Number
-        id: generate_version
+      - name: Read release version from pubspec.yaml
+        id: read_version
         run: |
-          # 标签触发 (e.g. v1.0或1.0) 移除 refs/tags/ 前缀和可选的 'v' 前缀
-          if [[ ${{ github.ref }} == refs/tags/* ]]; then
-            TAG_VERSION=$(echo ${{ github.ref }} | sed -E 's/^refs\/tags\/(v)?//')
-            echo "This is a tag release: $TAG_VERSION"
-          
-          # 分支触发 (e.g. main或feature/new-feature) 移除 refs/heads/ 前缀
-          elif [[ ${{ github.ref }} == refs/heads/* ]]; then
-            TAG_VERSION=$(echo ${{ github.ref }} | sed -E 's/^refs\/heads\///' | sed 's/\//-/g')
-            echo "This is a branch push: $TAG_VERSION"
-          
-          # Pull Request触发 (e.g. pr-123) 提取PR的编号 pr-<number>
-          elif [[ ${{ github.ref }} == refs/pull/* ]]; then
-            PR_NUMBER=$(echo ${{ github.ref }} | sed -E 's/^refs\/pull\/([0-9]+)\/merge$/\1/')
-            TAG_VERSION="pr-$PR_NUMBER"
-            echo "This is a Pull Request: $TAG_VERSION"
-          
-          # 其他情况：直接使用 github.ref 的值 包含任何 "/"会被替换为 "-"
-          else
-            TAG_VERSION=$(echo ${{ github.ref }} | sed 's/\//-/g')
-            echo "This is another trigger: $TAG_VERSION"
-          fi
-          echo "TAG_VERSION=$TAG_VERSION" 
-          COMMIT_COUNT=$(git rev-list --count HEAD) # 计算提交数量
-          SHORT_HASH=$(git rev-parse --short HEAD) # 获取最近一次提交的短哈希
-          BUILD_VERSION="${COMMIT_COUNT}" # 组合成完整的构建版本号
-          echo "BUILD_VERSION=${BUILD_VERSION}" >> $GITHUB_OUTPUT # 设置输出变量
-          echo "Generated BUILD_VERSION: ${BUILD_VERSION}" # 打印完整的构建版本号 (e.g. 34)
-        shell: bash
-
-      # 更新pubspec.yaml中的版本号
-      - name: Update version in pubspec.yaml
-        id: update_version_in_pubspec
-        run: |
-          # 从pubspec.yaml中提取主版本号,(e.g. version: 1.0.0+1，提取1.0.0)
-          MAIN_VERSION=$(grep "^version:" pubspec.yaml | sed -E 's/version: ([0-9]+\.[0-9]+\.[0-9]+).*/\1/')
-          echo "MAIN_VERSION=${MAIN_VERSION}"
-          # 抽不到就当场炸在源头。
-          if ! [[ "$MAIN_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::pubspec.yaml 未解析出合法的 version（'${MAIN_VERSION}'），期望形如 version: 1.9.2+190"
-            grep "^version:" pubspec.yaml || true
+          set -euo pipefail
+          version=$(sed -n 's/^version: //p' pubspec.yaml)
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\+[1-9][0-9]*$ ]]; then
+            echo "::error::Expected a version such as 1.12.0+366 in pubspec.yaml."
             exit 1
           fi
-          # 供 build_vela 对齐 versionName 使用（Vela 端的 versionName 必须等于 Flutter 端的主版本号）
-          echo "MAIN_VERSION=${MAIN_VERSION}" >> "$GITHUB_OUTPUT"
-          # 供 build_vela 对齐 versionCode 使用（Vela 端的 versionCode 必须等于提交数，与 Flutter 端的 build number 同源）
-          echo "BUILD_VERSION=${{ steps.generate_version.outputs.BUILD_VERSION }}" >> "$GITHUB_OUTPUT"
-          
-          # 组合新的完整版本号 (e.g. 1.0.0+34)
-          FULL_VERSION="${MAIN_VERSION}+${{ steps.generate_version.outputs.BUILD_VERSION }}"
-          echo "FULL_VERSION=${FULL_VERSION}"
-          
-          # 更新新版本号到pubspec.yaml文件
-          sed -i "s/^version: .*/version: ${FULL_VERSION}/" pubspec.yaml
-          echo "Updated pubspec.yaml content:"
-          cat pubspec.yaml
-          
-          # 验证更新
-          if grep -q "^version: ${FULL_VERSION}" pubspec.yaml; then
-            echo "Version updated successfully to ${FULL_VERSION}"
-          else
-            echo "Failed to update version"
-            echo "Current version line:"
-            grep "^version:" pubspec.yaml
-            exit 1
-          fi
-          
-          echo "FULL_VERSION=${FULL_VERSION}" > _build_env.config
+          echo "MAIN_VERSION=${version%+*}" >> "$GITHUB_OUTPUT"
+          echo "BUILD_VERSION=${version##*+}" >> "$GITHUB_OUTPUT"
+          echo "FULL_VERSION=$version" > _build_env.config
         shell: bash
-
-      - name: Upload updated pubspec.yaml
+      - name: Upload build version
         uses: actions/upload-artifact@v4
         with:
           name: build_env_files
@@ -221,7 +152,12 @@ jobs:
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          echo $KEYSTORE_BASE64 | base64 -di > android/app/keystore.jks
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::Configure the release signing keystore before building an Android release."
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 -di > android/app/keystore.jks
         shell: bash
           
 
@@ -230,6 +166,7 @@ jobs:
         if: matrix.name == 'android'
         run: flutter build apk --split-per-abi
         env:
+          KEYSTORE_FILE: keystore.jks
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
@@ -238,9 +175,20 @@ jobs:
         if: matrix.name == 'android-aab'
         run: flutter build appbundle
         env:
+          KEYSTORE_FILE: keystore.jks
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+
+      - name: Verify Android release libraries
+        if: matrix.name == 'android' || matrix.name == 'android-aab'
+        run: |
+          if [[ "${{ matrix.name }}" == android ]]; then
+            python3 tool/verify_android_release.py build/app/outputs/flutter-apk/app-*-release.apk
+          else
+            python3 tool/verify_android_release.py build/app/outputs/bundle/release/app-release.aab
+          fi
+        shell: bash
 
       - name: Build Linux
         if: matrix.name == 'linux' || matrix.name == 'linux-arm'
@@ -479,15 +427,8 @@ jobs:
         working-directory: vela
         run: npm ci --foreground-scripts
 
-      # 版本号对齐：manifest.json 里的 versionName / versionCode 是手工维护的，容易与 Flutter 端漂移。
-      # CI 出包时一律以「Flutter 主版本号 = versionName」+「提交数 = versionCode」为准改写：
-      #   - versionName ← pubspec.yaml 的 1.9.1（不带 +build），即上面 build_env 抽出的 MAIN_VERSION
-      #   - versionCode ← git rev-list --count HEAD，与 Flutter 端的 build number 同源同值：
-      #     Android 用 commit 数当 versionCode 递增，而 Vela 端 versionCode 也是单调递增的整数
-      #     （跨 VM 用 playstate 落盘、系统音量与 about 页读的都是这一对字段），两者必须一起涨，
-      #     否则「关于页显示 1.9.1+170，安装包却还是 21」这类漂移会一直存在。
-      # 只写 manifest.json，不动 package.json（aiot 打包只认 manifest）。
-      - name: Align Vela version with Flutter (versionName + commit count)
+      # Vela 与 Flutter 共用 pubspec.yaml 中的版本号和 Android 构建号。
+      - name: Align Vela version with Flutter
         working-directory: vela
         env:
           VELA_VERSION_NAME: ${{ needs.build_env.outputs.MAIN_VERSION }}
@@ -623,6 +564,8 @@ jobs:
           if-no-files-found: error
 
   release:
+    permissions:
+      contents: write
     needs: [build_app, build_vela]
     runs-on: ubuntu-latest
     steps:
@@ -644,7 +587,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: ${{ steps.read_build_env.outputs.FULL_VERSION }}
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', steps.read_build_env.outputs.FULL_VERSION) }}
           release_name: Release ${{ steps.read_build_env.outputs.FULL_VERSION }}
           draft: false
           prerelease: false

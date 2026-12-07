@@ -90,10 +90,14 @@ class _CommonMusicListTileState extends ConsumerState<CommonMusicListTile> {
                 child: Row(
                   children: [
                     if (widget.showIndex && widget.index != null)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 12.0),
-                        child: SizedBox(
-                          width: 24,
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: _openDetail,
+                        child: Container(
+                          width: 48,
+                          height: 48,
+                          alignment: Alignment.center,
+                          margin: const EdgeInsets.only(right: 4.0),
                           child: Text(
                             '${widget.index! + 1}',
                             style: TextStyle(
@@ -209,6 +213,9 @@ class _CommonMusicListTileState extends ConsumerState<CommonMusicListTile> {
       ),
     );
   }
+
+  Future<void> _openDetail() =>
+      openMusicDetail(context, widget.music, widget.playerCoordinator);
 
   void _playMusic() {
     // cid 缺失时 playMusic 内部会经 ApiService.ensureCid 补齐

@@ -1,3 +1,4 @@
+import 'package:bilimusic/domain/play_mode.dart';
 import 'package:flutter/material.dart';
 
 import 'package:bilimusic/domain/music.dart';
@@ -20,10 +21,11 @@ class PlaylistHero extends StatelessWidget {
     super.key,
     required this.playlist,
     this.songs = const [],
+    this.playMode = PlayMode.sequential,
     required this.isLandscape,
     this.isLiked = false,
     this.onPlayAll,
-    this.onShufflePlay,
+    this.onTogglePlayMode,
     this.onToggleLike,
     this.onAddToPlaylist,
     this.onExportEntries,
@@ -33,6 +35,7 @@ class PlaylistHero extends StatelessWidget {
   });
 
   final Playlist playlist;
+  final PlayMode playMode;
   final List<Music> songs;
   final bool isLandscape;
 
@@ -40,7 +43,7 @@ class PlaylistHero extends StatelessWidget {
   final bool isLiked;
 
   final VoidCallback? onPlayAll;
-  final VoidCallback? onShufflePlay;
+  final VoidCallback? onTogglePlayMode;
   final VoidCallback? onToggleLike;
   final VoidCallback? onAddToPlaylist;
   final VoidCallback? onExportEntries;
@@ -65,10 +68,10 @@ class PlaylistHero extends StatelessWidget {
     final description = _PlaylistDescription(playlist: playlist, songs: songs);
     final controls = _PlaylistControls(
       hasSongs: songs.isNotEmpty,
-      canShuffle: songs.length > 1,
+      playMode: playMode,
       isLiked: isLiked,
       onPlayAll: onPlayAll,
-      onShufflePlay: onShufflePlay,
+      onTogglePlayMode: onTogglePlayMode,
       onToggleLike: onToggleLike,
       menuBuilder: _buildMoreMenu,
     );
@@ -295,20 +298,20 @@ class _PlaylistDescription extends StatelessWidget {
 class _PlaylistControls extends StatelessWidget {
   const _PlaylistControls({
     required this.hasSongs,
-    required this.canShuffle,
+    required this.playMode,
     required this.isLiked,
     required this.menuBuilder,
     this.onPlayAll,
-    this.onShufflePlay,
+    this.onTogglePlayMode,
     this.onToggleLike,
   });
 
   final bool hasSongs;
-  final bool canShuffle;
+  final PlayMode playMode;
   final bool isLiked;
   final Menu Function(BuildContext context) menuBuilder;
   final VoidCallback? onPlayAll;
-  final VoidCallback? onShufflePlay;
+  final VoidCallback? onTogglePlayMode;
   final VoidCallback? onToggleLike;
 
   @override
@@ -326,10 +329,10 @@ class _PlaylistControls extends StatelessWidget {
           onTap: hasSongs ? onPlayAll : null,
         ),
         _HeroPill(
-          icon: Icons.shuffle_rounded,
-          label: '随机播放',
+          icon: switch (playMode) { PlayMode.shuffle => Icons.shuffle_rounded, PlayMode.loop => Icons.repeat_one_rounded, PlayMode.sequential => Icons.repeat_rounded },
+          label: switch (playMode) { PlayMode.shuffle => '随机播放', PlayMode.loop => '单曲循环', PlayMode.sequential => '列表循环' },
           filled: false,
-          onTap: canShuffle ? onShufflePlay : null,
+          onTap: onTogglePlayMode,
         ),
         _HeroCircleButton(
           icon: isLiked ? Icons.favorite : Icons.favorite_border,

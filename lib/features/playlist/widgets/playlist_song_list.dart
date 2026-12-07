@@ -1,3 +1,6 @@
+import 'package:bilimusic/domain/playlist.dart';
+import 'package:bilimusic/app/shells/shell_page_manager.dart';
+import 'package:bilimusic/features/player/playback_providers.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -47,6 +50,7 @@ class PlaylistSongList extends ConsumerStatefulWidget {
   /// 传入的是选中曲目（按曲目表顺序），已缓存/音质足够的跳过逻辑由回调方
   /// 的批量下载流程负责；回调内部通常展示进度对话框，返回时缓存已结束。
   final Future<void> Function(List<Music>)? onCacheMany;
+  final String? playlistId;
   final bool isEditable;
   final bool isLandscape;
 
@@ -62,6 +66,7 @@ class PlaylistSongList extends ConsumerStatefulWidget {
     this.onRemove,
     this.onRemoveMany,
     this.onCacheMany,
+    this.playlistId,
     this.isEditable = false,
     this.isLandscape = false,
     this.horizontalInset,
@@ -89,10 +94,6 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
 
   bool get _isBusy => _busyAction != null;
 
-  /// 有任一批量操作才需要多选入口；只读列表（如歌手投稿）保持原样。
-  bool get _hasBatchActions =>
-      widget.onRemoveMany != null || widget.onCacheMany != null;
-
   @override
   void didUpdateWidget(covariant PlaylistSongList oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -104,6 +105,218 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
       _selectionMode = false;
       _selectedKeys.clear();
     }
+  }
+
+  Future<void> _transferSelected() async {
+    final songs = _selectedSongs;
+    if (songs.isEmpty || _isBusy) return;
+
+    final service = ref.read(playlistServiceProvider);
+    final currentPlaylistId = widget.playlistId;
+
+    // 目标歌单候选项：我的收藏（id='favorites'）+ 用户自建歌单（排除当前歌单）
+    final showFavorites = currentPlaylistId != 'favorites';
+    final userPlaylists = service.userPlaylistsSnapshot
+        .where((p) => p.id != currentPlaylistId)
+        .toList();
+
+    final targetId = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        final colorScheme = Theme.of(sheetContext).colorScheme;
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.65,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                  child: Text(
+                    '将已选 ${songs.length} 首歌转入到歌单',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                      color: colorScheme.onSurface,
+                    ),
+                  ),
+                ),
+                const Divider(height: 1),
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: [
+                      ListTile(
+                        leading: Icon(
+                          Icons.add_box_outlined,
+                          color: colorScheme.primary,
+                        ),
+                        title: Text(
+                          '新建歌单并转入',
+                          style: TextStyle(
+                            color: colorScheme.primary,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        onTap: () => Navigator.pop(sheetContext, '__new__'),
+                      ),
+                      if (showFavorites)
+                        ListTile(
+                          leading: Icon(
+                            Icons.favorite_rounded,
+                            color: colorScheme.primary,
+                          ),
+                          title: const Text('我的收藏'),
+                          subtitle: Text('${service.favoritesCount} 首'),
+                          onTap: () => Navigator.pop(sheetContext, 'favorites'),
+                        ),
+                      ...userPlaylists.map(
+                        (playlist) => ListTile(
+                          leading: const Icon(Icons.queue_music_rounded),
+                          title: Text(
+                            playlist.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text('${playlist.songCount} 首'),
+                          onTap: () => Navigator.pop(sheetContext, playlist.id),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+
+    if (targetId == null || !mounted) return;
+
+    String resolvedTargetId = targetId;
+    String targetName = '歌单';
+
+    if (targetId == '__new__') {
+      final created = await _promptCreateNewPlaylist();
+      if (created == null || !mounted) return;
+      resolvedTargetId = created.id;
+      targetName = created.name;
+    } else if (targetId == 'favorites') {
+      targetName = '我的收藏';
+    } else {
+      targetName = service.getPlaylistInfo(targetId)?.name ?? '歌单';
+    }
+
+    setState(() => _busyAction = _BatchAction.transfer);
+    try {
+      int addedCount = 0;
+      if (resolvedTargetId == 'favorites') {
+        for (final music in songs) {
+          if (!service.isFavorite(music)) {
+            await service.addToFavorites(music);
+            addedCount++;
+          }
+        }
+      } else {
+        final before = (await service.loadPlaylistSongs(resolvedTargetId)).length;
+        await service.addSongsToPlaylist(resolvedTargetId, songs);
+        final after = (await service.loadPlaylistSongs(resolvedTargetId)).length;
+        addedCount = after - before;
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _busyAction = null;
+        _selectionMode = false;
+        _selectedKeys.clear();
+      });
+
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              addedCount > 0
+                  ? '已转入 $addedCount 首歌曲到"$targetName"'
+                  : '所选歌曲均已在"$targetName"中',
+            ),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busyAction = null);
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(SnackBar(content: Text('转入失败：$e')));
+    }
+  }
+
+  Future<Playlist?> _promptCreateNewPlaylist() async {
+    final controller = TextEditingController();
+    final formKey = GlobalKey<FormState>();
+    final service = ref.read(playlistServiceProvider);
+
+    final name = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('新建歌单'),
+        content: Form(
+          key: formKey,
+          child: TextFormField(
+            controller: controller,
+            autofocus: true,
+            decoration: const InputDecoration(
+              labelText: '歌单名称',
+              hintText: '请输入歌单名称',
+            ),
+            validator: (value) {
+              if (value == null || value.trim().isEmpty) {
+                return '请输入歌单名称';
+              }
+              return null;
+            },
+            onFieldSubmitted: (_) {
+              if (formKey.currentState!.validate()) {
+                Navigator.pop(dialogContext, controller.text.trim());
+              }
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('取消'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              if (formKey.currentState!.validate()) {
+                Navigator.pop(dialogContext, controller.text.trim());
+              }
+            },
+            child: const Text('创建'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (name == null || name.isEmpty) return null;
+    return service.createPlaylist(name: name);
+  }
+
+  Future<void> _openTrackDetail(Music music) async {
+    final current = ref.read(playerCoordinatorProvider).currentMusic;
+    if (current == null || !current.sameTrackAs(music)) {
+      await ref.read(playlistCommandsProvider.notifier).addToPlaylist(music);
+      await ref.read(playbackCommandsProvider.notifier).playMusic(music);
+    }
+    ShellPageManager.instance.goToDetail();
   }
 
   void _enterSelectionMode() {
@@ -289,7 +502,7 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
             ),
           ),
         ),
-        if (_hasBatchActions) ...[
+        ...[
           const SizedBox(width: BmTokens.s2),
           _HeaderAction(
             icon: Icons.checklist_rounded,
@@ -351,6 +564,13 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
             foregroundColor: colors.textSecondary,
           ),
           child: Text(allSelected ? '取消全选' : '全选'),
+        ),
+        _SelectionIconAction(
+          icon: Icons.playlist_add_rounded,
+          label: '转入歌单',
+          color: colors.accentDeep,
+          busy: _busyAction == _BatchAction.transfer,
+          onTap: count == 0 || _isBusy ? null : _transferSelected,
         ),
         if (widget.onCacheMany != null) ...[
           const SizedBox(width: BmTokens.s1),
@@ -452,6 +672,13 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
           label: allSelected ? '取消全选' : '全选',
           color: colors.textSecondary,
           onTap: _isBusy ? null : _toggleSelectAll,
+        ),
+        _SelectionIconAction(
+          icon: Icons.playlist_add_rounded,
+          label: '转入歌单',
+          color: colors.accentDeep,
+          busy: _busyAction == _BatchAction.transfer,
+          onTap: count == 0 || _isBusy ? null : _transferSelected,
         ),
         if (widget.onCacheMany != null) ...[
           const SizedBox(width: BmTokens.s1),
@@ -555,7 +782,8 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
       selected: _selectedKeys.contains(music.key),
       cached: cacheIndex?.contains(music) ?? false,
       showDivider: showDivider,
-      onTap: () => widget.onSongTap(music),
+      onPlay: () => widget.onSongTap(music),
+      onOpenDetail: () => _openTrackDetail(music),
       onSelectionToggle: () => _toggleSelection(music),
       onRemoveFromPlaylist: widget.isEditable && widget.onRemove != null
           ? () => widget.onRemove?.call(music)
@@ -575,7 +803,7 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
 }
 
 /// 多选工具栏进行中的批量操作：决定禁用态与哪个按钮显示进度圈。
-enum _BatchAction { cache, delete }
+enum _BatchAction { cache, delete, transfer }
 
 /// 曲目行几何：竖屏 `20 / 36 / 1fr / 38 / 20`，横屏 `26 / 40 / 1fr / 50 / 24`。
 class _TrackMetrics {
@@ -638,8 +866,9 @@ class PlaylistTrackRow extends ConsumerWidget {
     this.selected = false,
     this.cached = false,
     this.showDivider = false,
-    this.onTap,
+    this.onPlay,
     this.onSelectionToggle,
+    this.onOpenDetail,
     this.onRemoveFromPlaylist,
   });
 
@@ -656,8 +885,9 @@ class PlaylistTrackRow extends ConsumerWidget {
   /// 是否画行间 0.5px 分隔线（最后一行不画）。
   final bool showDivider;
 
-  final VoidCallback? onTap;
+  final VoidCallback? onPlay;
   final VoidCallback? onSelectionToggle;
+  final VoidCallback? onOpenDetail;
   final VoidCallback? onRemoveFromPlaylist;
 
   @override
@@ -674,7 +904,7 @@ class PlaylistTrackRow extends ConsumerWidget {
             Positioned.fill(child: ColoredBox(color: colors.accentSoft)),
           Positioned.fill(
             child: BmPressable(
-              onTap: selectionMode ? onSelectionToggle : onTap,
+              onTap: selectionMode ? onSelectionToggle : onOpenDetail,
               selected: selected,
               selectedColor: colors.accentSoft,
               borderRadius: BorderRadius.zero,
@@ -686,10 +916,18 @@ class PlaylistTrackRow extends ConsumerWidget {
                 child: Row(
                   children: [
                     SizedBox(
-                      width: metrics.index,
-                      child: Align(
-                        alignment: Alignment.centerRight,
-                        child: _buildIndexCell(colors, type),
+                      width: metrics.index + metrics.gap,
+                      height: metrics.height,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: selectionMode ? null : onPlay,
+                        child: Semantics(
+                          label: selectionMode ? null : '播放 ${music.title}',
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: _buildIndexCell(colors, type),
+                          ),
+                        ),
                       ),
                     ),
                     SizedBox(width: metrics.gap),
@@ -796,6 +1034,7 @@ class PlaylistTrackRow extends ConsumerWidget {
         playerCoordinator: ref.read(playerCoordinatorProvider),
         commands: ref.read(playlistCommandsProvider.notifier),
         onRemoveFromPlaylist: onRemoveFromPlaylist,
+        playlistService: ref.read(playlistServiceProvider),
         ref: ref,
       ),
       child: row,
@@ -1034,3 +1273,4 @@ int _secondsOf(Music music) {
   if (music.pages.isNotEmpty) return music.pages.first.durationValue.inSeconds;
   return 0;
 }
+

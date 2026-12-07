@@ -1,3 +1,4 @@
+import 'package:bilimusic/domain/play_mode.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -7,6 +8,56 @@ import 'package:bilimusic/domain/playlist.dart';
 import 'package:bilimusic/features/playlist/widgets/playlist_hero.dart';
 
 void main() {
+  testWidgets('模式按钮显示实时状态，切换时不触发播放全部', (tester) async {
+    final playlist = Playlist(
+      id: 'p',
+      name: '歌单',
+      createdAt: DateTime(2026),
+      updatedAt: DateTime(2026),
+    );
+    final music = Music(
+      id: 'BV1',
+      cid: '1',
+      title: '歌',
+      artist: const Artist(name: '人'),
+      album: '',
+      coverUrl: '',
+      audioUrl: '',
+    );
+    var mode = PlayMode.sequential;
+    var starts = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (_, update) => PlaylistHero(
+              playlist: playlist,
+              isLandscape: false,
+              songs: [music],
+              playMode: mode,
+              onPlayAll: () => starts++,
+              onTogglePlayMode: () => update(
+                () => mode = mode == PlayMode.shuffle
+                    ? PlayMode.sequential
+                    : PlayMode.shuffle,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('列表循环'));
+    await tester.pumpAndSettle();
+    expect(find.text('随机播放'), findsOneWidget);
+    expect(starts, 0);
+    await tester.tap(find.text('随机播放'));
+    await tester.pumpAndSettle();
+    expect(find.text('列表循环'), findsOneWidget);
+    expect(starts, 0);
+    await tester.tap(find.text('播放全部'));
+    expect(starts, 1);
+  });
+
   testWidgets('歌单更多菜单包含「离线缓存全部」并触发回调', (tester) async {
     var triggered = false;
     final music = Music(
@@ -79,7 +130,7 @@ void main() {
     expect(find.text('PLAYLIST'), findsOneWidget);
     expect(find.text('夜路耳机'), findsOneWidget);
     expect(find.text('播放全部'), findsOneWidget);
-    expect(find.text('随机播放'), findsOneWidget);
+    expect(find.text('列表循环'), findsOneWidget);
     expect(find.byTooltip('收藏'), findsOneWidget);
 
     await pumpHero(isLandscape: true);

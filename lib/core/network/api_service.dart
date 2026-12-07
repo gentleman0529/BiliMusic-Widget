@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/cupertino.dart' show debugPrint;
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 
@@ -10,6 +12,7 @@ import 'package:bilimusic/domain/bili_fav_folder.dart';
 import 'package:bilimusic/domain/bili_fav_resource.dart';
 import 'package:bilimusic/domain/bili_following.dart';
 import 'package:bilimusic/domain/bili_item.dart';
+import 'package:bilimusic/domain/bili_comment.dart';
 import 'package:bilimusic/domain/hot_song.dart';
 import 'package:bilimusic/domain/music.dart';
 import 'package:bilimusic/domain/search_result.dart';
@@ -40,13 +43,21 @@ class ApiService {
   final CacheManager _musicCache;
 
   final OfflineResolver? _offlineResolver;
+  final _detailsInFlight = <String, Future<BiliItem?>>{};
 
   // ====================================================================
   //  视频详情
   // ====================================================================
 
   /// 获取 [BiliItem]（包含分P、UP 主、Stat 等完整信息）。
-  Future<BiliItem?> getBiliItemDetails(String bvid) async {
+  Future<BiliItem?> getBiliItemDetails(String bvid) =>
+      _detailsInFlight.putIfAbsent(bvid, () {
+        return _fetchBiliItemDetails(bvid).whenComplete(() {
+          _detailsInFlight.remove(bvid);
+        });
+      });
+
+  Future<BiliItem?> _fetchBiliItemDetails(String bvid) async {
     try {
       final data = await _client.get(
         '/x/web-interface/view',
@@ -60,6 +71,30 @@ class ApiService {
       debugPrint('[ApiService] getBiliItemDetails($bvid): $e');
       return null;
     }
+  }
+
+  Future<BiliCommentPage> getVideoComments(
+    String videoId, {
+    String offset = '',
+  }) async {
+    final aid =
+        bv2av(videoId) ??
+        int.tryParse(videoId.startsWith('av') ? videoId.substring(2) : videoId);
+    if (aid == null || aid <= 0) throw FormatException('无效的稿件编号', videoId);
+    final data = await _client.get(
+      '/x/v2/reply/wbi/main',
+      signed: true,
+      query: {
+        'type': 1,
+        'oid': aid,
+        'mode': 3,
+        'pagination_str': jsonEncode({'offset': offset}),
+      },
+    );
+    if (data is! Map<String, dynamic>) {
+      throw const FormatException('评论接口返回了未知的格式');
+    }
+    return BiliCommentPage.fromJson(data);
   }
 
   /// 若 cid 缺失则拉详情补齐，返回更新后的 [Music]；

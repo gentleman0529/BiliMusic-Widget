@@ -32,6 +32,7 @@ class RecommendationManager {
 
   /// 加载推荐音乐列表
   Future<void> loadRecommendations() async {
+    if (_recommendedList.isNotEmpty) return;
     // 首先尝试从SharedPreferences加载缓存数据
     await _loadFromCache();
     if (_recommendedList.isNotEmpty) {

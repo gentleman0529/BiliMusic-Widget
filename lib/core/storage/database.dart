@@ -22,7 +22,7 @@ class AppDatabase {
   static final AppDatabase instance = AppDatabase._();
 
   static const String _dbFileName = 'playlist.db';
-  static const int _version = 3;
+  static const int _version = 4;
   static const String _migrationFlagKey = 'sqflite_migration_v1_done';
 
   /// v2 新增：离线缓存（downloads 表）。
@@ -32,6 +32,7 @@ class AppDatabase {
 
   /// v3 新增：离线记录保存封面地址（`downloads.cover_url`）。
   static const int _versionWithOfflineCover = 3;
+  static const int _versionWithFavoriteOrder = 4;
 
   Database? _db;
 
@@ -290,15 +291,7 @@ class AppDatabase {
       'ON playlist_song(playlist_id, position)',
     );
 
-    batch.execute('''
-      CREATE TABLE IF NOT EXISTS favorite (
-        music_id TEXT NOT NULL,
-        cid TEXT,
-        payload TEXT NOT NULL,
-        added_at INTEGER,
-        PRIMARY KEY (music_id, cid)
-      )
-    ''');
+    _createFavoritesTable(batch);
 
     batch.execute('''
       CREATE TABLE IF NOT EXISTS play_history (
@@ -372,6 +365,63 @@ class AppDatabase {
     );
   }
 
+  void _createFavoritesTable(Batch batch) {
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS favorite (
+        music_id TEXT NOT NULL,
+        cid TEXT,
+        payload TEXT NOT NULL,
+        added_at INTEGER,
+        sort_rank INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (music_id, cid)
+      )
+    ''');
+  }
+
+  /// 固化 v3 最后一个版本显示的顺序，保留历史记录的 added_at。
+  Future<void> _migrateFavoriteOrder(Database db) async {
+    final columns = await db.rawQuery('PRAGMA table_info(favorite)');
+    if (columns.isEmpty) {
+      final batch = db.batch();
+      _createFavoritesTable(batch);
+      await batch.commit(noResult: true);
+      return;
+    }
+    if (columns.any((column) => column['name'] == 'sort_rank')) return;
+
+    await db.execute(
+      'ALTER TABLE favorite ADD COLUMN sort_rank INTEGER NOT NULL DEFAULT 0',
+    );
+    final rows = await db.query(
+      'favorite',
+      columns: ['rowid AS favorite_rowid', 'payload'],
+      orderBy: 'added_at DESC, rowid DESC',
+    );
+    final ranked = <int>[];
+    for (final row in rows) {
+      try {
+        Music.fromJson(
+          jsonDecode(row['payload'] as String) as Map<String, dynamic>,
+        );
+        ranked.add(row['favorite_rowid'] as int);
+      } catch (_) {
+        // 与收藏列表一样跳过无法解析的旧条目。
+      }
+    }
+    if (ranked.isEmpty) return;
+    final order = [ranked.first, ...ranked.skip(1).toList().reversed];
+    final batch = db.batch();
+    for (var i = 0; i < order.length; i++) {
+      batch.update(
+        'favorite',
+        {'sort_rank': order.length - i},
+        where: 'rowid = ?',
+        whereArgs: [order[i]],
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
   /// 数据库升级。
   ///
   /// [oldVersion] < 2 都补建 downloads 表：早期版本没有版本号迁移链，
@@ -387,6 +437,9 @@ class AppDatabase {
     // 对"表刚由上面补建出来"的库也安全（那时列已经在了）。
     if (oldVersion < _versionWithOfflineCover) {
       await _ensureDownloadsCoverColumn(db);
+    }
+    if (oldVersion < _versionWithFavoriteOrder) {
+      await _migrateFavoriteOrder(db);
     }
     debugPrint('[AppDatabase] upgraded $oldVersion -> $newVersion');
   }
@@ -519,6 +572,7 @@ class AppDatabase {
     try {
       final list = jsonDecode(raw) as List;
       final now = DateTime.now().millisecondsSinceEpoch;
+      var rank = list.length;
       for (final r in list) {
         try {
           final m = Music.fromJson(r as Map<String, dynamic>);
@@ -527,6 +581,7 @@ class AppDatabase {
             'cid': m.cid,
             'payload': jsonEncode(m.toJson()),
             'added_at': now,
+            'sort_rank': rank--,
           });
         } catch (_) {}
       }

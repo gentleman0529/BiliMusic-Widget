@@ -3,7 +3,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'package:bilimusic/app/shells/shell_page_manager.dart';
-import 'package:bilimusic/features/lan_sync/ui/sync_page.dart';
 import 'package:bilimusic/features/settings/settings_manager.dart';
 import 'package:bilimusic/features/settings/settings_provider.dart';
 import 'package:bilimusic/features/onboarding/ui/open_onboarding.dart';
@@ -54,13 +53,6 @@ class SettingsPage extends ConsumerWidget {
     BmSelectOption(value: SettingsManager.CLOSE_BEHAVIOR_EXIT, label: '直接退出'),
   ];
 
-  static const List<BmSelectOption<String>> _lanSyncOptions =
-      <BmSelectOption<String>>[
-        BmSelectOption(value: 'off', label: '关闭', subtitle: '不广播也不发现'),
-        BmSelectOption(value: 'private', label: '私有', subtitle: '配对后双向同步'),
-        BmSelectOption(value: 'public', label: '公共', subtitle: '仅暴露正在播放'),
-      ];
-
   /// 缓存上限可选档位（MB）。实际字节预算与淘汰在 core 的 CacheBudget 里，
   /// 这里只负责把用户选的档位传给 SettingsManager。
   static const List<int> _cacheLimitMbOptions = <int>[
@@ -104,7 +96,7 @@ class SettingsPage extends ConsumerWidget {
             children: [
               BmPageHeader(
                 title: '设置',
-                subtitle: _eyebrow(settings),
+                subtitle: 'BiliMusic $appVersion · ${_platformName()}',
                 padding: EdgeInsets.fromLTRB(inset, topInset, inset, 0),
               ),
               _buildGroupColumn(context, ref, settings, isLandscape),
@@ -142,7 +134,6 @@ class SettingsPage extends ConsumerWidget {
           _buildAudioGroup(ref, settings),
           _buildAppearanceGroup(ref, settings),
           _buildLyricsGroup(settings, ref.read(settingsProvider.notifier)),
-          _buildDeviceGroup(ref, settings),
           _buildDataGroup(settings, ref.read(settingsProvider.notifier)),
           _buildAboutGroup(context),
         ],
@@ -354,30 +345,6 @@ class SettingsPage extends ConsumerWidget {
     );
   }
 
-  Widget _buildDeviceGroup(WidgetRef ref, SettingsState settings) {
-    final notifier = ref.read(settingsProvider.notifier);
-    return BmSettingsGroup(
-      title: '设备与同步',
-      children: [
-        BmSettingsSelectRow<String>(
-          title: '局域网同步',
-          subtitle: _lanSyncModeText(settings.lanSyncMode),
-          icon: Icons.wifi_tethering_outlined,
-          options: _lanSyncOptions,
-          selected: settings.lanSyncMode,
-          onChanged: notifier.setLanSyncMode,
-          menuWidth: 300,
-        ),
-        BmSettingsValueRow(
-          title: '设备管理',
-          subtitle: '发现设备、配对、查看本机 PIN',
-          icon: Icons.devices_outlined,
-          onTap: openLanSyncPage,
-        ),
-      ],
-    );
-  }
-
   Widget _buildDataGroup(SettingsState settings, SettingsNotifier notifier) {
     return BmSettingsGroup(
       title: '数据',
@@ -437,7 +404,7 @@ class SettingsPage extends ConsumerWidget {
           },
           child: BmSettingsValueRow(
             title: '关于应用',
-            subtitle: 'BiliMusic $appVersion · AGPL-3.0',
+            subtitle: '独立版 $appVersion · AGPL-3.0',
             icon: Icons.info_outlined,
             onTap: () => _showAboutDialog(context),
           ),
@@ -461,7 +428,7 @@ class SettingsPage extends ConsumerWidget {
           onTap: () => ShellPageManager.instance.push(ShellPage.cookie),
         ),
         BmSettingsRow(
-          title: '查看 Github 仓库',
+          title: '原作源码',
           subtitle: 'NaivG/BiliMusic',
           icon: Icons.code_outlined,
           onTap: () {
@@ -484,12 +451,6 @@ class SettingsPage extends ConsumerWidget {
     );
   }
 
-  String _eyebrow(SettingsState settings) {
-    final customName = settings.lanSyncDeviceName.trim();
-    final device = customName.isEmpty ? _platformName() : customName;
-    return 'BiliMusic $appVersion · $device';
-  }
-
   static String _platformName() {
     return switch (PlatformHelper.currentPlatform) {
       PlatformType.android => 'Android',
@@ -498,15 +459,6 @@ class SettingsPage extends ConsumerWidget {
       PlatformType.linux => 'Linux',
       PlatformType.macos => 'macOS',
       PlatformType.unknown => '本机',
-    };
-  }
-
-  static String _lanSyncModeText(String mode) {
-    return switch (mode) {
-      'off' => '关闭：不广播也不发现',
-      'private' => '私有：配对后双向同步（推荐）',
-      'public' => '公共：仅对局域网暴露正在播放',
-      _ => '关闭',
     };
   }
 
@@ -540,7 +492,7 @@ class SettingsPage extends ConsumerWidget {
             ),
             const SizedBox(height: BmTokens.s1 / 2),
             Text(
-              '版本 $appVersion',
+              '独立版 $appVersion',
               style: type.caption.copyWith(color: colors.textSecondary),
             ),
             const SizedBox(height: BmTokens.s3),
@@ -584,8 +536,7 @@ class SettingsPage extends ConsumerWidget {
           '1. 播放历史记录\n'
           '2. 收藏列表\n'
           '3. 用户设置\n\n'
-          '这些信息仅用于提供更好的用户体验，不会上传到任何服务器。\n\n'
-          '如果您有任何疑问，请通过 Github Issues 联系我们。',
+          '这些信息仅用于提供更好的用户体验，不会上传到任何服务器。',
         ),
         actions: [
           BmDialogAction(

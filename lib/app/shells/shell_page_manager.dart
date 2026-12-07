@@ -25,7 +25,6 @@ enum ShellPage {
   following,
   artist,
   roamOnboarding,
-  lanSync,
   tasteProfile,
   titleFilterRules,
 }

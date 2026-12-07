@@ -3,7 +3,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:bilimusic/app/app_providers.dart';
 import 'package:bilimusic/domain/playlist.dart';
-import 'package:bilimusic/features/lan_sync/lan_sync_providers.dart';
 import 'package:bilimusic/features/playlist/playlist_providers.dart';
 import 'package:bilimusic/features/settings/settings_provider.dart';
 import 'package:bilimusic/shared/motion/bm_pressable.dart';
@@ -42,7 +41,6 @@ class LandscapeLibraryDrawer extends ConsumerStatefulWidget {
     required this.onClose,
     required this.selectedPlaylistId,
     required this.onOpenPlaylist,
-    required this.onManageSync,
   });
 
   final VoidCallback onClose;
@@ -51,9 +49,6 @@ class LandscapeLibraryDrawer extends ConsumerStatefulWidget {
   final String? selectedPlaylistId;
 
   final void Function(String playlistId, String playlistName) onOpenPlaylist;
-
-  /// 底部「管理」：进入局域网同步页。
-  final VoidCallback onManageSync;
 
   /// 设计稿 `.lib-row`：行高 54、封面 38。
   static const double _coverSize = 38;
@@ -87,13 +82,10 @@ class _LandscapeLibraryDrawerState
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.bmColors;
-    final type = context.bmType;
     final blur = ref.watch(
       settingsProvider.select((settings) => settings.blurEffect),
     );
     final playlists = ref.watch(userPlaylistsProvider);
-    final connectedCount = ref.watch(connectedPeersProvider).length;
 
     return SizedBox(
       width: BmTokens.libraryDrawerWidth,
@@ -109,7 +101,6 @@ class _LandscapeLibraryDrawerState
               const SizedBox(height: BmTokens.s3),
               Expanded(child: _buildScrollBody(context, playlists)),
               const SizedBox(height: BmTokens.s3),
-              _buildFooter(context, type, colors, connectedCount),
             ],
           ),
         ),
@@ -441,60 +432,6 @@ class _LandscapeLibraryDrawerState
             ],
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _buildFooter(
-    BuildContext context,
-    BmTypographySet type,
-    BmColors colors,
-    int connectedCount,
-  ) {
-    final syncLabel = connectedCount > 0
-        ? '$connectedCount 台设备 · 私有同步'
-        : '私有同步 · 未连接';
-
-    return Container(
-      padding: const EdgeInsets.only(top: 9),
-      decoration: BoxDecoration(
-        border: Border(
-          top: BorderSide(
-            color: colors.hairline,
-            width: BmTokens.hairlineWidth,
-          ),
-        ),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              syncLabel,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: type.micro.copyWith(color: colors.textTertiary),
-            ),
-          ),
-          BmPressable(
-            onTap: widget.onManageSync,
-            borderRadius: BmTokens.r4All,
-            semanticLabel: '管理同步',
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  '管理',
-                  style: type.micro.copyWith(color: colors.textSecondary),
-                ),
-                Icon(
-                  Icons.chevron_right_rounded,
-                  size: BmTokens.iconInline,
-                  color: colors.textTertiary,
-                ),
-              ],
-            ),
-          ),
-        ],
       ),
     );
   }

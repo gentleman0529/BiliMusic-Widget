@@ -71,7 +71,7 @@ Vela、Chrome 扩展与 Flutter 端**不共享代码、不共享包管理**，�
 | --- | --- | --- |
 | UI | `lib/features/*/ui/`、`features/*/widgets/`、`lib/shared/widgets/`、`lib/app/shells/` | 页面、组件、横竖屏与方屏布局；不写业务逻辑 |
 | 状态 | `lib/features/<feature>/*_providers.dart` | Riverpod 3.x 的 `Notifier` / `NotifierProvider`；桥接服务端 `ChangeNotifier` 的固定写法见 `features/playlist/playlist_providers.dart` |
-| 编排 | `lib/features/*/logic/`、`features/*/services/` | 播放编排、漫游、局域网同步、登录、收藏同步等业务流程 |
+| 编排 | `lib/features/*/logic/`、`features/*/services/` | 播放编排、漫游、登录、收藏同步等业务流程 |
 | 领域模型 | `lib/domain/` | 纯共享数据模型（`Music`、`Playlist`、`BiliItem`、`PeerDevice`…），无 UI、无服务依赖 |
 | 基础设施 | `lib/core/network/`、`lib/core/storage/` | HTTP / Cookie / WBI、SQLite 与缓存；**必须纯 Dart** |
 | 视觉系统 | `lib/shared/theme/`、`lib/shared/ui/`、`lib/shared/motion/` | 六套主题（Lucent / Nocturne / Verdant / Gruvbox / Nord / Solarized）与运行时切换；Lucent token / 原语 / 动效 |
@@ -103,7 +103,7 @@ BiliClient  ←── Bilibili API
 - **DualAudioService**（`features/player/logic/dual_audio_service.dart`）：A/B 双播放器 + equal-power 曲线交叉淡入淡出；音效链（均衡器、压缩器、交叉回馈、回声、立体声增强）与音频输出挂在这一层，播放状态通过 `ValueNotifier` 向上广播。
 - **ApiService**（`core/network/api_service.dart`）：B 站接口语义层——取流、搜索、收藏夹、多 P、推荐等，把接口响应整理成 `domain/` 模型。
 - **BiliClient**（`core/network/bili_client.dart`）：传输层——HTTP、Cookie 装配、WBI 补签、异常体系与重试预算。
-- **旁路订阅**：`NotificationService`（系统媒体通知与媒体会话元数据）、`PipService`、`LanSyncService` 消费播放状态；`OfflineCacheService` 在断网时把取流回退到本地缓存。
+- **旁路订阅**：`NotificationService`（系统媒体通知与媒体会话元数据）、`PipService` 消费播放状态；`OfflineCacheService` 在断网时把取流回退到本地缓存。
 - **数据源**：`PlaylistService` 是歌单 / 收藏 / 历史的单一数据源，UI 通过 Provider 读取，不自行维护副本。
 
 ---
@@ -126,7 +126,6 @@ lib/
 │   ├── playlist/               # 歌单 / 收藏 / 历史的单一数据源
 │   ├── roam/                   # 漫游：simhash 排序、种子多样性、相似 / 平衡 / 探索策略
 │   ├── lyrics/                 # 歌词检索、多源匹配与逐字渲染
-│   ├── lan_sync/               # mDNS 发现、二维码配对、远程控制
 │   ├── offline/                # 离线缓存：下载 / 删除 / 清理、断网取流回退
 │   ├── auth/ fav_sync/         # 登录态与收藏夹导入 / 同步
 │   ├── home/ search/ discover/ following/ artist/ taste/ profile/  # 首页、搜索、发现、关注、UP 主、口味画像、个人中心

@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:bilimusic/app/app_providers.dart';
-import 'package:bilimusic/features/lan_sync/lan_sync_providers.dart';
 import 'package:bilimusic/features/settings/settings_provider.dart';
 import 'package:bilimusic/shared/motion/bm_pressable.dart';
 import 'package:bilimusic/shared/ui/cards/bm_media_card.dart';
@@ -14,7 +13,6 @@ import 'package:bilimusic/shared/utils/responsive.dart';
 /// 图标轨里的可跳转入口。
 enum LandscapeRailDestination {
   home('首页', Icons.home_outlined, Icons.home_rounded),
-  discover('发现', Icons.explore_outlined, Icons.explore_rounded),
   library('资料库', Icons.library_music_outlined, Icons.library_music_rounded),
   recent('最近播放', Icons.history_rounded, Icons.history_rounded),
   offline('离线缓存', Icons.download_outlined, Icons.download_rounded),
@@ -30,7 +28,7 @@ enum LandscapeRailDestination {
 /// 横屏左侧图标轨（设计稿 `.rail`）。
 ///
 /// 宽 76（900–1199 缩到 68）、通高；顶部 logo，中部 6 个 44×44 入口，
-/// 底部同步状态点 / 设置 / 头像。选中项 accentSoftStrong 底 + accentDeep 图标，
+/// 底部设置 / 头像。选中项 accentSoftStrong 底 + accentDeep 图标，
 /// 其余图标 textSecondary。
 class LandscapeRail extends ConsumerWidget {
   const LandscapeRail({
@@ -40,7 +38,6 @@ class LandscapeRail extends ConsumerWidget {
     required this.onSelected,
     required this.onSettings,
     required this.onProfile,
-    required this.onSync,
   });
 
   /// 当前高亮入口；非导航页（歌单 / 详情等）为 null。
@@ -52,9 +49,6 @@ class LandscapeRail extends ConsumerWidget {
   final ValueChanged<LandscapeRailDestination> onSelected;
   final VoidCallback onSettings;
   final VoidCallback onProfile;
-
-  /// 同步状态点：进入局域网同步页。
-  final VoidCallback onSync;
 
   /// 设计稿 `.rail` padding 14。
   static const double _verticalInset = 14;
@@ -70,7 +64,6 @@ class LandscapeRail extends ConsumerWidget {
     final blur = ref.watch(
       settingsProvider.select((settings) => settings.blurEffect),
     );
-    final connectedPeers = ref.watch(connectedPeersProvider);
     const destinations = LandscapeRailDestination.values;
 
     return SizedBox(
@@ -127,7 +120,6 @@ class LandscapeRail extends ConsumerWidget {
                   ),
                 ),
               ),
-              _SyncDot(connectedCount: connectedPeers.length, onTap: onSync),
               const SizedBox(height: _bottomGap),
               _RailButton(
                 icon: Icons.settings_outlined,
@@ -184,66 +176,6 @@ class _RailButton extends StatelessWidget {
               size: BmTokens.icon,
               color: selected ? colors.accentDeep : colors.textSecondary,
             ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// 底部 28 同步状态点：有已连接设备时亮 success 小圆点。
-class _SyncDot extends StatelessWidget {
-  const _SyncDot({required this.connectedCount, required this.onTap});
-
-  final int connectedCount;
-  final VoidCallback onTap;
-
-  static const double _size = 28;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.bmColors;
-    final connected = connectedCount > 0;
-
-    return Tooltip(
-      message: connected ? '私有同步 · $connectedCount 台设备' : '私有同步 · 未连接',
-      child: BmPressable(
-        onTap: onTap,
-        borderRadius: BmTokens.rPillAll,
-        semanticLabel: '局域网同步',
-        child: Container(
-          width: _size,
-          height: _size,
-          decoration: BoxDecoration(
-            color: colors.success.withValues(alpha: BmAlpha.selected),
-            shape: BoxShape.circle,
-          ),
-          child: Stack(
-            alignment: Alignment.center,
-            children: [
-              Icon(
-                Icons.sync_rounded,
-                size: BmTokens.iconMenu,
-                color: colors.accentDeep,
-              ),
-              if (connected)
-                Positioned(
-                  right: 3,
-                  top: 3,
-                  child: Container(
-                    width: 5,
-                    height: 5,
-                    decoration: BoxDecoration(
-                      color: colors.success,
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: colors.bg,
-                        width: BmTokens.hairlineWidth * 3,
-                      ),
-                    ),
-                  ),
-                ),
-            ],
           ),
         ),
       ),

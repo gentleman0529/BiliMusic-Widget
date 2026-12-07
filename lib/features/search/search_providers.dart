@@ -220,38 +220,40 @@ class SearchResultsNotifier extends Notifier<SearchResultsState> {
     return types.first;
   }
 
-  /// 依次预取视频分P，用于把多P稿件拆成「系列视频」。
-  ///
-  /// 沿用原来的 50ms 间隔，避免一次打太多详情请求。代数变化时立即停手。
+  /// 小批量预取分 P，避免较慢的一条网络请求挡住后面所有结果。
   Future<void> _prefetchPages(
     List<SearchResult> results,
     int generation,
   ) async {
-    for (final result in results) {
+    final ids = {
+      for (final result in results)
+        if (result.type == SearchResultType.video && result.id.isNotEmpty)
+          result.id,
+    }.toList();
+    const batchSize = 3;
+    final api = ref.read(apiServiceProvider);
+    for (var start = 0; start < ids.length; start += batchSize) {
       if (!ref.mounted || generation != _generation) return;
-      if (result.type != SearchResultType.video || result.id.isEmpty) continue;
-      if (state.pages.containsKey(result.id)) continue;
-      if (state.loadingPages.contains(result.id)) continue;
-
-      state = state.copyWith(loadingPages: {...state.loadingPages, result.id});
-
-      try {
-        final pages = await ref
-            .read(apiServiceProvider)
-            .getVideoPages(result.id);
-        if (!ref.mounted || generation != _generation) return;
-        state = state.copyWith(
-          pages: {...state.pages, result.id: pages},
-          loadingPages: {...state.loadingPages}..remove(result.id),
-        );
-      } catch (_) {
-        if (!ref.mounted || generation != _generation) return;
-        state = state.copyWith(
-          loadingPages: {...state.loadingPages}..remove(result.id),
-        );
+      final batch = ids.skip(start).take(batchSize).toList();
+      state = state.copyWith(loadingPages: {...state.loadingPages, ...batch});
+      await Future.wait(
+        batch.map((id) async {
+          List<Page>? pages;
+          try {
+            pages = await api.getVideoPages(id);
+          } catch (_) {
+            // 预取失败时仍可从单条结果点进播放。
+          }
+          if (!ref.mounted || generation != _generation) return;
+          state = state.copyWith(
+            pages: {...state.pages, id: ?pages},
+            loadingPages: {...state.loadingPages}..remove(id),
+          );
+        }),
+      );
+      if (start + batchSize < ids.length) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
       }
-
-      await Future.delayed(const Duration(milliseconds: 50));
     }
   }
 }

@@ -32,11 +32,26 @@ void main() {
         );
   });
 
+  testWidgets('窄屏同时显示上一首、播放、下一首和队列', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 720);
+    addTearDown(tester.view.reset);
+    await _pumpBar(tester);
+    final positions = [
+      '上一首',
+      '播放',
+      '下一首',
+      '播放列表',
+    ].map((label) => tester.getCenter(find.byTooltip(label)).dx).toList();
+    expect(positions, orderedEquals([...positions]..sort()));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('右滑：上一首提示出现在浮块左侧的空白里', (tester) async {
     await _pumpBar(tester);
     final gesture = await _dragAndHold(tester, 60);
 
-    final icon = find.byIcon(_previousIcon);
+    final icon = _swipeHint(_previousIcon);
     expect(icon, findsOneWidget, reason: '右滑超过阈值必须显示上一首提示');
 
     final pill = tester.getRect(find.byType(BmChromeSurface));
@@ -53,7 +68,7 @@ void main() {
     await _pumpBar(tester);
     final gesture = await _dragAndHold(tester, -60);
 
-    final icon = find.byIcon(_nextIcon);
+    final icon = _swipeHint(_nextIcon);
     expect(icon, findsOneWidget, reason: '左滑超过阈值必须显示下一首提示');
 
     final pill = tester.getRect(find.byType(BmChromeSurface));
@@ -73,7 +88,7 @@ void main() {
     // 图标画在浮块之外：一旦被包进 ClipRRect（BmChromeSurface 的内容层）或
     // 带裁剪的 Stack，画面上就整条消失——这正是它「不渲染」时的样子。
     expect(
-      _clippingAncestors(tester, find.byIcon(_previousIcon)),
+      _clippingAncestors(tester, _swipeHint(_previousIcon)),
       isEmpty,
       reason: '上一首提示和浮块之间不能有裁剪层',
     );
@@ -84,7 +99,7 @@ void main() {
   testWidgets('提示图标随拖动距离逐渐放大', (tester) async {
     await _pumpBar(tester);
     final gesture = await _dragAndHold(tester, 60);
-    final icon = find.byIcon(_previousIcon);
+    final icon = _swipeHint(_previousIcon);
     final near = tester.getRect(icon).height;
 
     await gesture.moveBy(const Offset(80, 0));
@@ -100,12 +115,19 @@ void main() {
     await _pumpBar(tester, withMusic: false);
     final gesture = await _dragAndHold(tester, 60);
 
-    expect(find.byIcon(_previousIcon), findsNothing);
-    expect(find.byIcon(_nextIcon), findsNothing);
+    expect(_swipeHint(_previousIcon), findsNothing);
+    expect(_swipeHint(_nextIcon), findsNothing);
 
     await gesture.cancel();
   });
 }
+
+Finder _swipeHint(IconData icon) => find.byElementPredicate((element) {
+  final widget = element.widget;
+  return widget is Icon &&
+      widget.icon == icon &&
+      element.findAncestorWidgetOfExactType<BmChromeSurface>() == null;
+});
 
 /// 从 [finder] 到 [MiniPlayerBar] 之间的裁剪层（会裁掉越界绘制的那几类）。
 List<Widget> _clippingAncestors(WidgetTester tester, Finder finder) {

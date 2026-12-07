@@ -180,3 +180,60 @@ abstract class LucentTheme {
   static ThemeData lightTheme() => _buildLucent(Brightness.light);
   static ThemeData darkTheme() => _buildLucent(Brightness.dark);
 }
+
+abstract class CoralTheme {
+  static const id = 'coral';
+  static const _seed = Color(0xFFEE5868);
+
+  static ColorScheme colors(Brightness brightness) {
+    final dark = brightness == Brightness.dark;
+    final primary = dark ? const Color(0xFFFF8588) : const Color(0xFFB62C47);
+    final surface = dark ? const Color(0xFF221A1D) : const Color(0xFFFFF8F6);
+    final panel = dark ? const Color(0xFF302328) : const Color(0xFFFCECE8);
+    final raised = dark ? const Color(0xFF3C2A31) : const Color(0xFFFFFFFF);
+    final onAccent = dark ? const Color(0xFF360B16) : Colors.white;
+    return ColorScheme.fromSeed(
+      seedColor: _seed,
+      brightness: brightness,
+    ).copyWith(
+      primary: primary,
+      onPrimary: onAccent,
+      secondary: dark ? const Color(0xFFFFA29B) : const Color(0xFFA73B53),
+      onSecondary: onAccent,
+      tertiary: dark ? const Color(0xFFF9B4A2) : const Color(0xFF904438),
+      onTertiary: onAccent,
+      surface: surface,
+      surfaceContainerLowest: surface,
+      surfaceContainerLow: surface,
+      surfaceContainer: panel,
+      surfaceContainerHigh: panel,
+      surfaceContainerHighest: raised,
+      surfaceTint: primary,
+      outline: dark ? const Color(0x26FFD2D9) : const Color(0x2687434E),
+      outlineVariant: dark ? const Color(0x16FFD2D9) : const Color(0x1687434E),
+    );
+  }
+
+  static ThemeData build(Brightness brightness) {
+    final scheme = colors(brightness);
+    return BmTheme.build(
+      scheme: scheme,
+      palette: AppPalette(
+        warning: _lucentPalette(brightness).warning,
+        success: _lucentPalette(brightness).success,
+        sidebarSurface: scheme.surfaceContainer,
+        bottomBar: scheme.surfaceContainer,
+        panelSurface: scheme.surfaceContainer,
+        selectedItem: scheme.primaryContainer,
+        searchField: scheme.surfaceContainer,
+        playBar: scheme.surfaceContainerHighest,
+        seekBarActive: scheme.primary,
+        volumeBarActive: scheme.primary,
+        surfaceOverlay: scheme.surfaceContainer.withValues(alpha: 0.83),
+        surfaceHover: scheme.surfaceContainerHigh,
+        surfacePressed: scheme.primaryContainer,
+
+      ),
+    );
+  }
+}

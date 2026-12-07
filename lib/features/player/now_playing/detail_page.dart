@@ -16,6 +16,7 @@ import 'package:bilimusic/features/player/now_playing/color_extractor.dart';
 import 'package:bilimusic/shared/utils/play_mode_icon.dart';
 import 'package:bilimusic/shared/utils/responsive.dart';
 import 'package:bilimusic/shared/utils/share_helpers.dart';
+import 'package:bilimusic/shared/ui/overlay/bm_toast.dart';
 import 'package:bilimusic/features/player/now_playing/portrait_detail_page.dart';
 import 'package:bilimusic/features/player/now_playing/landscape_detail_page.dart';
 import 'package:bilimusic/features/player/now_playing/square_detail_page.dart';
@@ -32,7 +33,6 @@ class DetailPage extends ConsumerStatefulWidget {
 class _DetailPageState extends ConsumerState<DetailPage> {
   late model.Music _music;
   Duration? _duration;
-  bool _isFavorite = false;
 
   // 歌词渲染状态 (来自 LyricsService,本地只做驱动)
   final LyricController _lyricController = LyricController();
@@ -66,9 +66,6 @@ class _DetailPageState extends ConsumerState<DetailPage> {
         );
     _music = currentMusic;
     _duration = currentMusic.duration;
-    _isFavorite = ref
-        .read(playlistCommandsProvider.notifier)
-        .isFavorite(_music);
 
     _dominantColor = ColorExtractor.cachedColorOf(_music.coverUrl);
     _loadDominantColor(_music.coverUrl);
@@ -106,17 +103,24 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     setState(() => _dominantColor = color);
   }
 
-  void _toggleFavorite() async {
-    final commands = ref.read(playlistCommandsProvider.notifier);
-    if (commands.isFavorite(_music)) {
-      await commands.removeFromFavorites(_music);
-    } else {
-      await commands.addToFavorites(_music);
+  Future<void> _toggleFavorite() async {
+    final music = _music;
+    if (music.id.isEmpty) return;
+    try {
+      final added = await ref
+          .read(playlistCommandsProvider.notifier)
+          .toggleFavorite(music);
+      if (!mounted) return;
+      showBmToast(
+        context,
+        added ? '已添加到我喜欢的音乐' : '已取消收藏',
+        status: BmToastStatus.success,
+      );
+    } catch (_) {
+      if (mounted) {
+        showBmToast(context, '收藏保存失败，请重试', status: BmToastStatus.error);
+      }
     }
-    if (!mounted) return;
-    setState(() {
-      _isFavorite = commands.isFavorite(_music);
-    });
   }
 
   void _togglePlay() {
@@ -176,19 +180,15 @@ class _DetailPageState extends ConsumerState<DetailPage> {
 
   @override
   Widget build(BuildContext context) {
-    ref.watch(currentIndexProvider);
     final ps = ref.watch(playerStateProvider);
     final mode = ref.watch(playModeProvider);
     final isRoaming = ref.watch(isRoamingProvider);
 
-    final liveMusic = ref.read(playerCoordinatorProvider).currentMusic;
-    final musicChanged = liveMusic != null && liveMusic.id != _music.id;
+    final liveMusic = ref.watch(currentMusicProvider);
+    final musicChanged = liveMusic != null && liveMusic.key != _music.key;
     if (musicChanged) {
       _music = liveMusic;
       _duration = liveMusic.duration;
-      _isFavorite = ref
-          .read(playlistCommandsProvider.notifier)
-          .isFavorite(liveMusic);
       // 同一张封面取过色就直接换过去；没取过则先留旧色，等新色出来再过渡。
       final cachedColor = ColorExtractor.cachedColorOf(liveMusic.coverUrl);
       if (cachedColor != null || liveMusic.coverUrl.isEmpty) {
@@ -252,6 +252,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
       });
     }
 
+    final isFavorite = ref.watch(isFavoriteProvider(_music));
     final isPlaying = ps is PlayerPlaying;
     final icon = mode.iconFor(isRoaming: isRoaming);
 
@@ -263,7 +264,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
         music: _music,
         duration: _duration,
         isPlaying: isPlaying,
-        isFavorite: _isFavorite,
+        isFavorite: isFavorite,
         lyricSources: resolved.sources,
         selectedLyricId: resolved.selected,
         lyricController: _lyricController,
@@ -291,7 +292,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
           position: ref.watch(positionProvider),
           duration: _duration,
           isPlaying: isPlaying,
-          isFavorite: _isFavorite,
+          isFavorite: isFavorite,
           showLyrics: _showLyrics,
           lyricSources: resolved.sources,
           selectedLyricId: resolved.selected,
@@ -314,7 +315,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
       music: _music,
       duration: _duration,
       isPlaying: isPlaying,
-      isFavorite: _isFavorite,
+      isFavorite: isFavorite,
       showLyrics: _showLyrics,
       lyricSources: resolved.sources,
       selectedLyricId: resolved.selected,

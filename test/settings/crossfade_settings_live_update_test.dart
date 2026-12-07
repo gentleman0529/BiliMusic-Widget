@@ -92,14 +92,4 @@ void main() {
     await container.read(settingsProvider.notifier).setPreloadSeconds(99);
     expect(container.read(settingsProvider).preloadSeconds, 30);
   });
-
-  test('lanSync 模式委托 manager（LanSyncService 靠 manager 通知运行时切换）', () async {
-    final container = await bootContainer({'lan_sync_mode': 'off'});
-    addTearDown(container.dispose);
-
-    await container.read(settingsProvider.notifier).setLanSyncMode('private');
-
-    expect(container.read(settingsManagerProvider).lanSyncMode, 'private');
-    expect(container.read(settingsProvider).lanSyncMode, 'private');
-  });
 }

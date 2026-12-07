@@ -96,53 +96,6 @@ packages:
       relative: true
     source: path
     version: "0.2.2"
-  bonsoir:
-    dependency: "direct main"
-    description:
-      name: bonsoir
-      sha256: "20fed01e4616e625f4bafd9007ff899d231d8d79bebc8564853fa1e3570294a6"
-      url: "https://pub.dev"
-    source: hosted
-    version: "7.1.5"
-  bonsoir_android:
-    dependency: transitive
-    description:
-      name: bonsoir_android
-      sha256: "543689dae95e8d4df3576afadd1f8a343e0c2760ae44e5095959d870cfbcb7d3"
-      url: "https://pub.dev"
-    source: hosted
-    version: "7.1.4"
-  bonsoir_darwin:
-    dependency: transitive
-    description:
-      name: bonsoir_darwin
-      sha256: "5fceef2e607db0b63fc7a51fe3c0e4da66ec77e2896acc697bb531cf48b8df0a"
-      url: "https://pub.dev"
-    source: hosted
-    version: "7.1.2"
-  bonsoir_linux:
-    dependency: transitive
-    description:
-      name: bonsoir_linux
-      sha256: "9afae7bb9509c5bd20a0ea2ca02a0f2b1ef09cca1ceb2ea288ed58a0f03d1e11"
-      url: "https://pub.dev"
-    source: hosted
-    version: "7.1.0"
-  bonsoir_platform_interface:
-    dependency: transitive
-    description:
-      name: bonsoir_platform_interface
-      sha256: c08af1733b6ec3bb109e08855f91da6fee52fe57cb6033be2fd6648a74f94de0
-      url: "https://pub.dev"
-    source: hosted
-    version: "7.0.1"
-  bonsoir_windows:
-    dependency: "direct overridden"
-    description:
-      path: "packages/bonsoir_windows"
-      relative: true
-    source: path
-    version: "7.3.1"
   boolean_selector:
     dependency: transitive
     description:
@@ -272,7 +225,7 @@ packages:
     source: hosted
     version: "0.7.15"
   device_info_plus:
-    dependency: "direct main"
+    dependency: transitive
     description:
       name: device_info_plus
       sha256: "98f28b42168cc509abc92f88518882fd58061ea372d7999aecc424345c7bff6a"
@@ -1293,7 +1246,7 @@ packages:
     source: hosted
     version: "3.1.6"
   uuid:
-    dependency: "direct main"
+    dependency: transitive
     description:
       name: uuid
       sha256: "9b129329f58692f6e6578329498a8fe9fbe98f090beb764ffbb8ee2eadd01dcd"

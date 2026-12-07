@@ -219,7 +219,6 @@ class _MiniPlayerBarState extends ConsumerState<MiniPlayerBar>
 
   @override
   Widget build(BuildContext context) {
-    final currentPosition = ref.watch(positionProvider);
     final currentPlayerState = ref.watch(playerStateProvider);
     final currentMusic = ref.watch(currentMusicProvider);
     final colors = context.bmColors;
@@ -267,10 +266,12 @@ class _MiniPlayerBarState extends ConsumerState<MiniPlayerBar>
                         Positioned.fill(
                           child: Align(
                             alignment: Alignment.centerLeft,
-                            child: _buildProgressFill(
-                              colors,
-                              currentPosition,
-                              currentMusic,
+                            child: Consumer(
+                              builder: (context, ref, _) => _buildProgressFill(
+                                colors,
+                                ref.watch(positionProvider),
+                                currentMusic,
+                              ),
                             ),
                           ),
                         ),
@@ -306,6 +307,18 @@ class _MiniPlayerBarState extends ConsumerState<MiniPlayerBar>
                               ),
                               // 控制按钮
                               BmIconButton(
+                                icon: Icons.skip_previous_rounded,
+                                tooltip: '上一首',
+                                hitSize: BmTokens.touchScreen,
+                                onPressed: currentMusic == null
+                                    ? null
+                                    : () => ref
+                                          .read(
+                                            playbackCommandsProvider.notifier,
+                                          )
+                                          .playPrevious(),
+                              ),
+                              BmIconButton(
                                 icon: currentPlayerState is PlayerPlaying
                                     ? Icons.pause_rounded
                                     : Icons.play_arrow_rounded,
@@ -316,6 +329,18 @@ class _MiniPlayerBarState extends ConsumerState<MiniPlayerBar>
                                 iconSize: BmTokens.iconLarge,
                                 hitSize: BmTokens.touchScreen,
                                 onPressed: _togglePlay,
+                              ),
+                              BmIconButton(
+                                icon: Icons.skip_next_rounded,
+                                tooltip: '下一首',
+                                hitSize: BmTokens.touchScreen,
+                                onPressed: currentMusic == null
+                                    ? null
+                                    : () => ref
+                                          .read(
+                                            playbackCommandsProvider.notifier,
+                                          )
+                                          .playNext(),
                               ),
                               BmIconButton(
                                 icon: Icons.playlist_play_rounded,

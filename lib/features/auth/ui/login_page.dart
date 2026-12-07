@@ -23,7 +23,6 @@ class _LoginPageState extends ConsumerState<LoginPage> {
   _LoginMode _mode = PlatformHelper.isDesktop ? _LoginMode.qr : _LoginMode.sms;
   String _selectedCountry = '中国大陆';
   String _countryId = '86';
-  int _cid = 1; // 添加数据库ID字段
   String _phoneNumber = '';
   String _password = '';
   String _captcha = '';
@@ -93,7 +92,6 @@ class _LoginPageState extends ConsumerState<LoginPage> {
         if (_countries.isNotEmpty) {
           _selectedCountry = _countries[0]['cname'];
           _countryId = _countries[0]['country_id'];
-          _cid = _countries[0]['id']; // 设置数据库ID
         }
       });
     } catch (e) {
@@ -415,7 +413,6 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                         setState(() {
                           _selectedCountry = country['cname'];
                           _countryId = country['country_id'];
-                          _cid = country['id']; // 更新数据库ID
                         });
                         ShellPageManager.instance.pop();
                       },

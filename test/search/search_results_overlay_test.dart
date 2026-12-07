@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +9,9 @@ import 'package:bilimusic/app/shells/shell_page_manager.dart';
 import 'package:bilimusic/core/network/api_service.dart';
 import 'package:bilimusic/domain/artist.dart';
 import 'package:bilimusic/domain/search_result.dart';
+import 'package:bilimusic/domain/music.dart' as music;
+import 'package:bilimusic/features/player/logic/player_coordinator.dart';
+import 'package:bilimusic/features/playlist/playlist_service.dart';
 import 'package:bilimusic/domain/up_profile.dart';
 import 'package:bilimusic/features/search/search_providers.dart';
 import 'package:bilimusic/features/search/ui/search_results_overlay.dart';
@@ -37,7 +42,125 @@ class _CountingApiService extends ApiService {
   }
 }
 
+class _SearchPlayer implements PlayerCoordinator {
+  @override
+  music.Music? currentMusic;
+
+  @override
+  Future<void> playMusic(music.Music track) async {
+    currentMusic = track;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _VideoResults extends SearchResultsNotifier {
+  _VideoResults(this.loading);
+  final bool loading;
+
+  @override
+  SearchResultsState build() => SearchResultsState(
+    query: '测试',
+    hasSearched: true,
+    results: [
+      SearchResult(
+        id: 'BVtest',
+        title: '测试歌曲',
+        subtitle: '测试 UP 主',
+        coverUrl: '',
+        type: SearchResultType.video,
+        artist: const Artist(),
+      ),
+    ],
+    loadingPages: loading ? {'BVtest'} : {},
+  );
+}
+
+class _PrefetchApi implements ApiService {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+
+  final requests = <String, Completer<List<music.Page>>>{};
+
+  @override
+  Future<SearchResponse> search(String query, {SearchResultType? type}) async {
+    final ids = query == 'old' ? ['a', 'a', 'b', 'c', 'd'] : ['new'];
+    return SearchResponse(
+      keyword: query,
+      results: [
+        for (final id in ids)
+          SearchResult(
+            id: id,
+            title: id,
+            subtitle: '',
+            coverUrl: '',
+            type: SearchResultType.video,
+            artist: const Artist(),
+          ),
+      ],
+      totalResults: ids.length,
+      page: 1,
+      hasMore: false,
+    );
+  }
+
+  @override
+  Future<List<music.Page>> getVideoPages(String bvid) =>
+      (requests[bvid] = Completer<List<music.Page>>()).future;
+}
+
 void main() {
+  test('page prefetch is bounded and ignores superseded queries', () async {
+    final api = _PrefetchApi();
+    final container = ProviderContainer(
+      overrides: [apiServiceProvider.overrideWithValue(api)],
+    );
+    addTearDown(container.dispose);
+    final results = container.read(searchResultsProvider.notifier);
+    await results.search('old');
+    expect(api.requests.keys, ['a', 'b', 'c']);
+
+    await results.search('new');
+    for (final request in api.requests.values) {
+      request.complete([]);
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+
+    expect(api.requests.keys, ['a', 'b', 'c', 'new']);
+    final state = container.read(searchResultsProvider);
+    expect(state.pages.keys, ['new']);
+    expect(state.loadingPages, isEmpty);
+  });
+
+  for (final loading in [true, false]) {
+    testWidgets('单击歌曲打开播放详情（分P加载中 $loading）', (tester) async {
+      final player = _SearchPlayer();
+      final container = ProviderContainer(
+        overrides: [
+          searchResultsProvider.overrideWith(() => _VideoResults(loading)),
+          playerCoordinatorProvider.overrideWithValue(player),
+          playlistServiceProvider.overrideWithValue(PlaylistService()),
+        ],
+      );
+      addTearDown(container.dispose);
+      addTearDown(ShellPageManager.instance.pop);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: SearchResultsOverlay(query: '测试')),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.text('测试歌曲'));
+      await tester.pump();
+
+      expect(player.currentMusic?.id, 'BVtest');
+      expect(ShellPageManager.instance.currentPage, ShellPage.detail);
+    });
+  }
+
   testWidgets('从分P歌单返回时搜索结果页不重新搜索', (tester) async {
     final api = _CountingApiService();
     final container = ProviderContainer(

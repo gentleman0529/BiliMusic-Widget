@@ -2,20 +2,20 @@ import 'package:flutter/material.dart';
 
 import 'package:bilimusic/features/player/widgets/playback_buttons.dart';
 
-/// 播放详情页底部的三<s>兄贵</s>按钮操作条：同步 / 定时 / 歌词。
+/// 播放详情页底部的三<s>兄贵</s>按钮操作条：评论 / 定时 / 歌词。
 class NowPlayingActionBar extends StatelessWidget {
   static const double _buttonSize = 48;
   static const double _iconSize = 26;
 
   final bool lyricsActive;
-  final VoidCallback onSync;
+  final VoidCallback onComments;
   final VoidCallback onTimer;
   final VoidCallback onToggleLyrics;
 
   const NowPlayingActionBar({
     super.key,
     required this.lyricsActive,
-    required this.onSync,
+    required this.onComments,
     required this.onTimer,
     required this.onToggleLyrics,
   });
@@ -28,12 +28,12 @@ class NowPlayingActionBar extends StatelessWidget {
         mainAxisAlignment: MainAxisAlignment.spaceEvenly,
         children: [
           PlaybackControlButton(
-            icon: Icons.cast_rounded,
+            icon: Icons.chat_bubble_outline_rounded,
             size: _buttonSize,
             iconSize: _iconSize,
             iconColor: Colors.white.withValues(alpha: 0.7),
-            semanticLabel: '同步',
-            onTap: onSync,
+            semanticLabel: '评论',
+            onTap: onComments,
           ),
           PlaybackControlButton(
             icon: Icons.timer_outlined,

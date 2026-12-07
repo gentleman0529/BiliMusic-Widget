@@ -22,7 +22,7 @@ import 'package:bilimusic/shared/widgets/cards/music_list_item.dart';
 import 'package:bilimusic/shared/utils/responsive.dart';
 import 'package:bilimusic/shared/utils/animations.dart';
 import 'package:bilimusic/app/shells/shell_page_manager.dart';
-import 'package:bilimusic/features/player/playback_providers.dart';
+import 'package:bilimusic/shared/widgets/long_press_menu.dart';
 
 /// 搜索结果Overlay - 只消费 [searchResultsProvider] 展示结果。
 ///
@@ -43,14 +43,12 @@ class _SearchResultsOverlayState extends ConsumerState<SearchResultsOverlay> {
     ref.read(searchResultsProvider.notifier).selectType(type);
   }
 
-  void _playResult(SearchResult result) {
-    if (result.type != SearchResultType.video) return;
-    // 分P已预取时直接携带 cid；缺失时 playMusic 内部经 ensureCid 补齐
-    final pages = ref.read(searchResultsProvider).pages[result.id];
-    ref
-        .read(playbackCommandsProvider.notifier)
-        .playMusic(result.toMusic(pages: pages));
-  }
+  Future<void> _openTrack(SearchResult result, List<music_model.Page>? pages) =>
+      openMusicDetail(
+        context,
+        result.toMusic(pages: pages),
+        ref.read(playerCoordinatorProvider),
+      );
 
   void _openArtist(SearchResult result) {
     final artist = result.artist;
@@ -66,7 +64,10 @@ class _SearchResultsOverlayState extends ConsumerState<SearchResultsOverlay> {
   VoidCallback? _onResultTap(SearchResult result) {
     switch (result.type) {
       case SearchResultType.video:
-        return () => _playResult(result);
+        return () => _openTrack(
+          result,
+          ref.read(searchResultsProvider).pages[result.id],
+        );
       case SearchResultType.author:
       case SearchResultType.upuser:
         return () => _openArtist(result);
@@ -415,7 +416,7 @@ class _SearchResultsOverlayState extends ConsumerState<SearchResultsOverlay> {
       playerCoordinator: ref.read(playerCoordinatorProvider),
       commands: ref.read(playlistCommandsProvider.notifier),
       playlistService: ref.read(playlistServiceProvider),
-      onTap: () => _playResult(result),
+      onTap: () => _openTrack(result, pages),
     );
   }
 

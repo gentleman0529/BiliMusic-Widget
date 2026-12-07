@@ -1,4 +1,5 @@
-import 'dart:math';
+import 'package:bilimusic/domain/play_mode.dart';
+
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -74,7 +75,13 @@ class _PlaylistPageState extends ConsumerState<PlaylistPage> {
           ? DefaultPlaylists.getById(widget.playlistId!)
           : null;
 
-      if (widget.songs != null) {
+      if (widget.playlistId == 'favorites') {
+        _songs = service.favoritesSnapshot;
+        _currentPlaylist = DefaultPlaylists.favorites.copyWith(
+          songs: _songs,
+          songCount: _songs.length,
+        );
+      } else if (widget.songs != null) {
         _songs = List.from(widget.songs!);
         if (systemDefault != null) {
           _currentPlaylist = systemDefault.copyWith(
@@ -98,7 +105,7 @@ class _PlaylistPageState extends ConsumerState<PlaylistPage> {
     } catch (e) {
       debugPrint('Failed to load playlist data: $e');
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -147,30 +154,26 @@ class _PlaylistPageState extends ConsumerState<PlaylistPage> {
   Future<void> _playAll() async {
     if (_songs.isEmpty) return;
 
-    await ref.read(playbackCommandsProvider.notifier).clearPlaylist();
-    await ref.read(playlistCommandsProvider.notifier).addAllToPlaylist(_songs);
+    final songs = List<Music>.of(_songs);
+    final coordinator = ref.read(playerCoordinatorProvider);
+    coordinator.stopRoam();
+    final shuffle = ref.read(playModeProvider) == PlayMode.shuffle;
 
-    if (_songs.isNotEmpty) {
-      await ref.read(playbackCommandsProvider.notifier).playMusic(_songs.first);
+    final playlist = ref.read(playlistCommandsProvider.notifier);
+    final service = ref.read(playlistServiceProvider);
+    await coordinator.clearPlaylist();
+    await playlist.addAllToPlaylist(songs);
+    final firstIndex = shuffle ? service.firstShuffleIndex() : 0;
+    if (firstIndex != null && service.playlistLength > firstIndex) {
+      await coordinator.playMusic(service.currentPlaylist.value[firstIndex]);
     }
   }
 
-  /// 随机播放
-  Future<void> _shufflePlay() async {
-    if (_songs.isEmpty) return;
-
-    final shuffledSongs = List<Music>.from(_songs)..shuffle(Random());
-
-    await ref.read(playbackCommandsProvider.notifier).clearPlaylist();
-    await ref
-        .read(playlistCommandsProvider.notifier)
-        .addAllToPlaylist(shuffledSongs);
-
-    if (shuffledSongs.isNotEmpty) {
-      await ref
-          .read(playbackCommandsProvider.notifier)
-          .playMusic(shuffledSongs.first);
-    }
+  void _togglePlayMode() {
+    final coordinator = ref.read(playerCoordinatorProvider);
+    coordinator.stopRoam();
+    coordinator.setPlayMode(ref.read(playModeProvider) == PlayMode.shuffle
+        ? PlayMode.sequential : PlayMode.shuffle);
   }
 
   /// 将当前歌单的全部歌曲去重后追加到播放列表末尾
@@ -492,6 +495,11 @@ class _PlaylistPageState extends ConsumerState<PlaylistPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.playlistId == 'favorites') {
+      ref.listen(favoritesProvider, (_, songs) {
+        if (!_isLoading) _syncSongs(songs);
+      });
+    }
     if (_isLoading) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
@@ -516,7 +524,7 @@ class _PlaylistPageState extends ConsumerState<PlaylistPage> {
         onRemoveMany: _removeSongs,
         onCacheMany: _offlineCacheSelected,
         onPlayAll: _playAll,
-        onShufflePlay: _shufflePlay,
+        onTogglePlayMode: _togglePlayMode,
         onToggleLike: _toggleLike,
         onAddToPlaylist: _addAllToPlaylist,
         onExportEntries: _exportEntries,
@@ -537,7 +545,7 @@ class _PlaylistPageState extends ConsumerState<PlaylistPage> {
       onRemoveMany: _removeSongs,
       onCacheMany: _offlineCacheSelected,
       onPlayAll: _playAll,
-      onShufflePlay: _shufflePlay,
+      onTogglePlayMode: _togglePlayMode,
       onToggleLike: _toggleLike,
       onAddToPlaylist: _addAllToPlaylist,
       onExportEntries: _exportEntries,

@@ -78,12 +78,13 @@ class _PortraitShellState extends ConsumerState<PortraitShell> {
         widget.currentPage == ShellPage.login) {
       return false;
     }
-    return _showBottomBar || alwaysShowMiniPlayer;
+    return _showBottomBar || widget.currentPage == ShellPage.playlist || alwaysShowMiniPlayer;
   }
 
   /// 其他页面的迷你播放器随滚动方向收起/展开；顶部导航页保持常驻。
   bool _miniPlayerCanAutoHide(bool alwaysShowMiniPlayer) {
     return alwaysShowMiniPlayer &&
+        widget.currentPage != ShellPage.playlist &&
         widget.currentPage != ShellPage.detail &&
         !_showBottomBar;
   }
@@ -192,8 +193,8 @@ class _PortraitShellState extends ConsumerState<PortraitShell> {
               bottom: dockBottom,
               child: BmDock(
                 items: _dockItems,
-                selectedIndex: selectedIndex,
-                onSelected: (index) => widget.pageManager.goToTab(index),
+                selectedIndex: _dockTabs.indexOf(selectedIndex),
+                onSelected: (index) => widget.pageManager.goToTab(_dockTabs[index]),
                 blur: blurEffect,
               ),
             ),
@@ -202,16 +203,12 @@ class _PortraitShellState extends ConsumerState<PortraitShell> {
     );
   }
 
+  static const _dockTabs = [0, 2, 3];
   static const List<BmDockItem> _dockItems = <BmDockItem>[
     BmDockItem(
       icon: Icons.home_outlined,
       activeIcon: Icons.home_rounded,
       label: '首页',
-    ),
-    BmDockItem(
-      icon: Icons.explore_outlined,
-      activeIcon: Icons.explore_rounded,
-      label: '发现',
     ),
     BmDockItem(
       icon: Icons.person_outline_rounded,

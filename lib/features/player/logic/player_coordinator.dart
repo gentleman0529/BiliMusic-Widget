@@ -51,6 +51,8 @@ class PlayerCoordinator {
   int? _activeCrossfadeMs; // 本次 crossfade 实际采用的 fade 时长（倒计时展示用）
   bool _isCountdownActive = false; // 防止重复触发
   bool _isPreloading = false; // 预加载中（coordinator 侧）
+  bool _finishTrackBeforeTransition = false;
+  int _modeRevision = 0;
   Music? _preloadedMusic; // 记录已预加载的音乐
   int? _preloadedIndex; // 记录已预加载的音乐索引
   String? _standbyQualityId; // 已预加载待命流的实际音质，crossfade 切换后生效
@@ -231,10 +233,16 @@ class PlayerCoordinator {
   ///    - 命中 → 直接选中已有项播放。
   ///    - 未命中 → 先 addToPlaylist，再选中新增项播放。
   Future<void> playMusic(Music music) async {
+    final intent = _beginPlayIntent();
+    _debounceTimer?.cancel();
     try {
       final candidate = music.cid.isEmpty
           ? await _apiService.ensureCid(music)
           : music;
+      if (!_isCurrentIntent(intent)) return;
+
+      await _playlistService.initialize();
+      if (!_isCurrentIntent(intent)) return;
 
       var idx = _playlistService.currentPlaylist.value.indexWhere(
         (m) => _sameTrack(m, candidate),
@@ -242,6 +250,7 @@ class PlayerCoordinator {
 
       if (idx == -1) {
         await _playlistService.addToPlaylist(candidate);
+        if (!_isCurrentIntent(intent)) return;
         idx = _playlistService.currentPlaylist.value.indexWhere(
           (m) => _sameTrack(m, candidate),
         );
@@ -250,6 +259,7 @@ class PlayerCoordinator {
           candidate.cid.isNotEmpty) {
         // 队列里是同 bvid 的 cid 未回填版本：原地补 cid，不要再插一份。
         await _playlistService.updateToPlaylist(candidate);
+        if (!_isCurrentIntent(intent)) return;
         idx = _playlistService.currentPlaylist.value.indexWhere(
           (m) => _sameTrack(m, candidate),
         );
@@ -257,10 +267,13 @@ class PlayerCoordinator {
       }
 
       _playlistService.setCurrentIndex(idx);
-      await _playCurrentTrack();
+      await _playCurrentTrack(existingIntent: intent);
     } catch (e) {
+      if (!_isCurrentIntent(intent)) return;
       debugPrint('[PlayerCoordinator] Error playing music: $e');
       rethrow;
+    } finally {
+      if (_pendingPlayIntent == intent) _pendingPlayIntent = null;
     }
   }
 
@@ -323,14 +336,18 @@ class PlayerCoordinator {
     final index = _preloadedIndex;
     final music = _preloadedMusic;
     if (index == null || music == null) return false;
-    return _queueEntryMatches(index, music);
+    if (!_queueEntryMatches(index, music)) return false;
+    return _audioService.playMode.value != PlayMode.shuffle ||
+        index ==
+            _playlistService.getNextIndex(PlayMode.shuffle, random: _random);
   }
 
   bool get _standbyReady => _hasValidPreload && _audioService.isStandbyReady;
 
   /// 播放当前曲目
-  Future<void> _playCurrentTrack() async {
-    final intent = _beginPlayIntent();
+  Future<void> _playCurrentTrack({int? existingIntent}) async {
+    final intent = existingIntent ?? _beginPlayIntent();
+    if (!_isCurrentIntent(intent)) return;
     // 明确的切歌动作优先于还在防抖窗口里的「下一首」。
     _debounceTimer?.cancel();
 
@@ -338,6 +355,7 @@ class PlayerCoordinator {
     // 清除定时关闭的「播完暂停」等待。
     pauseAfterCurrentTrack.value = false;
 
+    _finishTrackBeforeTransition = false;
     // 预加载记录只对上一首的「下一首」有效，新切歌一开始就作废。
     _clearPreloadState();
 
@@ -360,6 +378,7 @@ class PlayerCoordinator {
         }
         if (detailedMusic.cid.isNotEmpty) {
           await _playlistService.updateToPlaylist(detailedMusic);
+          if (!_isCurrentIntent(intent)) return;
         }
       } else {
         detailedMusic = music;
@@ -478,9 +497,11 @@ class PlayerCoordinator {
       _stopCountdown();
       // 取消crossfade并播放当前曲目
       await _audioService.cancelAndPlay(null);
-      await _playCurrentTrack();
-      _notificationService.sendCustomEvent({'type': 'next'});
-      return;
+      if (_audioService.playMode.value != PlayMode.shuffle) {
+        await _playCurrentTrack();
+        _notificationService.sendCustomEvent({'type': 'next'});
+        return;
+      }
     }
 
     // 防抖: 100ms内的多次点击只执行最后一次
@@ -509,16 +530,19 @@ class PlayerCoordinator {
       _stopCountdown();
       // 取消crossfade并播放当前曲目
       await _audioService.cancelAndPlay(null);
-      await _playCurrentTrack();
-      _notificationService.sendCustomEvent({'type': 'previous'});
-      return;
+      if (_audioService.playMode.value != PlayMode.shuffle) {
+        await _playCurrentTrack();
+        _notificationService.sendCustomEvent({'type': 'previous'});
+        return;
+      }
     }
 
     // 防抖
     _debounceTimer?.cancel();
     _debounceTimer = Timer(const Duration(milliseconds: 100), () async {
       // 如果当前歌曲播放超过3秒,则重新播放当前歌曲
-      if (_audioService.currentPosition > const Duration(seconds: 3)) {
+      if (_audioService.playMode.value != PlayMode.shuffle &&
+          _audioService.currentPosition > const Duration(seconds: 3)) {
         await _audioService.seek(Duration.zero);
         return;
       }
@@ -529,6 +553,9 @@ class PlayerCoordinator {
       );
 
       if (previousIndex != null) {
+        if (_audioService.playMode.value == PlayMode.shuffle) {
+          _playlistService.rewindShuffle();
+        }
         _playlistService.setCurrentIndex(previousIndex);
         // 取消预加载
         _clearPreloadState();
@@ -679,7 +706,7 @@ class PlayerCoordinator {
         ) +
         const Duration(seconds: 5);
 
-    if (remaining <= fadeLead) {
+    if (remaining <= fadeLead && !_finishTrackBeforeTransition) {
       // 已到达过渡位置
       if (!_standbyReady) {
         // 窗口开了还没装好：立刻补装，就绪后 fade 会收紧到剩余时间
@@ -810,6 +837,7 @@ class PlayerCoordinator {
     // 预加载跨多个网络 await，回来时要确认「下一首」还是同一首，
     // 否则会把旧队列的下一首装进待命播放器，等真到切歌时播错。
     final intent = _playIntentEpoch;
+    final modeRevision = _modeRevision;
     final currentIndexAtStart = _playlistService.currentIndexSync;
 
     try {
@@ -849,6 +877,7 @@ class PlayerCoordinator {
         qualityId: _settingsManager.audioQuality,
       );
       if (!_isCurrentIntent(intent) ||
+          modeRevision != _modeRevision ||
           currentIndexAtStart != _playlistService.currentIndexSync ||
           !_queueEntryMatches(nextIndex, nextMusic)) {
         debugPrint('[PlayerCoordinator] 预加载期间已切歌，丢弃 ${nextMusic.title}');
@@ -865,6 +894,7 @@ class PlayerCoordinator {
       await _audioService.preloadToStandby(audio.path);
 
       if (!_isCurrentIntent(intent) ||
+          modeRevision != _modeRevision ||
           currentIndexAtStart != _playlistService.currentIndexSync ||
           !_queueEntryMatches(nextIndex, nextMusic)) {
         debugPrint('[PlayerCoordinator] 预加载完成时已切歌，丢弃 ${nextMusic.title}');
@@ -932,6 +962,7 @@ class PlayerCoordinator {
         return;
       }
 
+      _finishTrackBeforeTransition = false;
       final playMode = _audioService.playMode.value;
 
       if (playMode == PlayMode.loop) {
@@ -1086,33 +1117,6 @@ class PlayerCoordinator {
     _audioService.setPlayMode(PlayMode.sequential);
   }
 
-  /// 采用远端对端推送的队列到本机播放（同步面板的「跟随此设备」）。
-  ///
-  /// 语义：本机在此动作里是**被控端**，跟随主控端（对端）播放。
-  ///
-  /// 与 [applyRoamPlaylist] 的区别：
-  /// - 不建立漫游会话，并先走 [stopRoam] 退出正在进行的漫游：否则续杯会往
-  ///   跟随队列里追加推荐曲，本机就跟不住主控端的队列了（漫游 UI 也会因为
-  ///   [roamingNotifier] 自动刷新）。
-  /// - 从 [index] 开始播（远端当前播到第几首），越界回落到第 0 首。
-  /// - [songs] 为空（公共只读会话不推送队列）时不做任何事，由调用方提示。
-  Future<void> adoptRemotePlaylist({
-    required List<Music> songs,
-    int index = 0,
-  }) async {
-    if (songs.isEmpty) return;
-    stopRoam();
-    await clearPlaylist();
-    await _playlistService.addAllToPlaylist(songs);
-    _playlistService.setCurrentIndex(
-      index >= 0 && index < songs.length ? index : 0,
-    );
-    await _playCurrentTrack();
-    debugPrint(
-      '[PlayerCoordinator] adopted remote playlist: ${songs.length} songs, index=$index',
-    );
-  }
-
   /// 检查队列余量，触发 roam 懒加载。
   ///
   /// 由 [_onCurrentIndexChanged] 在每次曲目切换时调用。
@@ -1199,6 +1203,13 @@ class PlayerCoordinator {
 
   /// 播放模式变化处理
   void _onPlayModeChanged() {
+    _playlistService.resetShuffle(
+      start: _audioService.playMode.value == PlayMode.shuffle,
+    );
+    _modeRevision++;
+    _finishTrackBeforeTransition = true;
+    _clearPreloadState();
+    _updateNotificationControls();
     _notificationService.sendCustomEvent({
       'type': 'playModeChanged',
       'mode': _audioService.playMode.value.index,
@@ -1233,6 +1244,7 @@ class PlayerCoordinator {
       currentIndex: currentIndex,
       playlistLength: playlist.length,
       isPlaying: _audioService.isPlaying,
+      widgetPlayMode: _audioService.playMode.value.index,
       isFavorite:
           currentMusic != null && _playlistService.isFavorite(currentMusic),
     );

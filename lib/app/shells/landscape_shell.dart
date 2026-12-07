@@ -156,7 +156,6 @@ class _LandscapeShellState extends ConsumerState<LandscapeShell> {
                               _searchFocusNode.unfocus();
                               widget.pageManager.goToTab(2);
                             },
-                            onSync: _openLanSync,
                           )
                         : null,
                   ),
@@ -230,7 +229,6 @@ class _LandscapeShellState extends ConsumerState<LandscapeShell> {
         selectedPlaylistId: widget.pageManager.activePlaylistId,
         onClose: _closeDrawers,
         onOpenPlaylist: _openPlaylist,
-        onManageSync: _openLanSync,
       ),
       queuePanel: LandscapeQueuePanel(onClose: _closeDrawers),
     );
@@ -309,8 +307,6 @@ class _LandscapeShellState extends ConsumerState<LandscapeShell> {
     switch (widget.pageManager.currentPage) {
       case ShellPage.home:
         return LandscapeRailDestination.home;
-      case ShellPage.discover:
-        return LandscapeRailDestination.discover;
       case ShellPage.offline:
         return LandscapeRailDestination.offline;
       case ShellPage.playlist:
@@ -334,9 +330,6 @@ class _LandscapeShellState extends ConsumerState<LandscapeShell> {
     switch (destination) {
       case LandscapeRailDestination.home:
         widget.pageManager.goToTab(0);
-        break;
-      case LandscapeRailDestination.discover:
-        widget.pageManager.goToTab(1);
         break;
       case LandscapeRailDestination.recent:
         widget.pageManager.goToPlaylist(
@@ -367,12 +360,6 @@ class _LandscapeShellState extends ConsumerState<LandscapeShell> {
       playlistId: playlistId,
       playlistName: playlistName,
     );
-  }
-
-  void _openLanSync() {
-    _searchFocusNode.unfocus();
-    _closeDrawers();
-    widget.pageManager.push(ShellPage.lanSync);
   }
 
   void _toggleLibrary() {
@@ -424,7 +411,6 @@ class _LandscapeShellState extends ConsumerState<LandscapeShell> {
       ShellPage.following => '关注',
       ShellPage.artist => 'UP 主',
       ShellPage.roamOnboarding => '漫游',
-      ShellPage.lanSync => '局域网同步',
       ShellPage.tasteProfile => '品味画像',
       ShellPage.titleFilterRules => '标题过滤规则',
     };

@@ -77,7 +77,7 @@ class _DataMigrationPageState extends ConsumerState<DataMigrationPage> {
                       const BulletPoint(text: '登录 Cookie 与 refresh token'),
                       const SizedBox(height: 16),
                       Text(
-                        '注意：缓存数据、离线音频、局域网配对信息不会被迁移',
+                        '注意：缓存数据、离线音频不会被迁移',
                         style: TextStyle(
                           color: Theme.of(context).colorScheme.error,
                           fontWeight: FontWeight.bold,

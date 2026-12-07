@@ -130,11 +130,13 @@ void main() {
     expect(find.textContaining('删除'), findsNothing);
   });
 
-  testWidgets('没有任何批量回调时不显示多选入口', (tester) async {
+  testWidgets('只读歌单仍可多选转入', (tester) async {
     stubPathProvider();
     await pumpList(tester, List.generate(3, music));
 
-    expect(find.text('多选'), findsNothing);
+    await tester.tap(find.text('多选'));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.playlist_add_rounded), findsOneWidget);
   });
 
   testWidgets('多选两首后点缓存：回调按曲目表顺序收到选中曲目', (tester) async {

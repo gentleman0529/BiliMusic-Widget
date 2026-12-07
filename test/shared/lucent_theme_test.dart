@@ -7,9 +7,10 @@ import 'package:flutter_test/flutter_test.dart';
 
 /// 6 主题 × 明暗 = 12 套 ThemeData 的组装结果。
 void main() {
-  test('注册表：6 个主题、id 唯一', () {
-    expect(ThemeRegistry.all.length, 6);
-    expect(ThemeRegistry.all.map((t) => t.id).toSet().length, 6);
+  test('注册表：7 个主题、id 唯一', () {
+    expect(ThemeRegistry.all.length, 7);
+    expect(ThemeRegistry.all.map((t) => t.id).toSet().length, 7);
+    expect(ThemeRegistry.resolve('coral').id, 'coral');
     expect(ThemeRegistry.defaultTheme.id, 'lucent');
   });
 

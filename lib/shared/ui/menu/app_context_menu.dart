@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+import 'spotlight_menu.dart';
 import 'package:flutter/material.dart';
 import 'package:super_context_menu/super_context_menu.dart';
 
@@ -42,6 +44,11 @@ class AppContextMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if ((defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.iOS) &&
+        contextMenuIsAllowed == null && tapRegionGroupIds.isEmpty) {
+      return SpotlightMenu(menuProvider: menuProvider, child: child);
+    }
     return ContextMenuWidget(
       menuProvider: menuProvider,
       hitTestBehavior: hitTestBehavior,

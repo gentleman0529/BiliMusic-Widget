@@ -30,6 +30,7 @@ class MusicMenuButton extends ConsumerWidget {
         music: music,
         playerCoordinator: ref.read(playerCoordinatorProvider),
         commands: ref.read(playlistCommandsProvider.notifier),
+        playlistService: ref.read(playlistServiceProvider),
         onRemoveFromPlaylist: onRemoveFromPlaylist,
         ref: ref,
       ),

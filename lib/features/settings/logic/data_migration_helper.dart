@@ -82,9 +82,6 @@ class DataMigrationHelper {
     SettingsManager.KEY_ROAM_STYLE: SettingsManager.DEFAULT_ROAM_STYLE.name,
     SettingsManager.KEY_ROAM_REFILL_THRESHOLD:
         SettingsManager.DEFAULT_ROAM_REFILL_THRESHOLD,
-    SettingsManager.KEY_LAN_SYNC_MODE: SettingsManager.DEFAULT_LAN_SYNC_MODE,
-    SettingsManager.KEY_LAN_SYNC_DEVICE_NAME:
-        SettingsManager.DEFAULT_LAN_SYNC_DEVICE_NAME,
     SettingsManager.KEY_CLOSE_BEHAVIOR: SettingsManager.DEFAULT_CLOSE_BEHAVIOR,
     SettingsManager.KEY_TITLE_META_FILTER:
         SettingsManager.DEFAULT_TITLE_META_FILTER,

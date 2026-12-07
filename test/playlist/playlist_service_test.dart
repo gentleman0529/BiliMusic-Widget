@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,6 +8,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:bilimusic/core/storage/database.dart';
 import 'package:bilimusic/domain/artist.dart';
+import 'package:bilimusic/domain/play_mode.dart';
 import 'package:bilimusic/domain/music.dart';
 import 'package:bilimusic/features/playlist/playlist_service.dart';
 
@@ -75,6 +77,150 @@ void main() {
     await AppDatabase.instance.close();
     Directory.current = previousCwd.path;
     if (root.existsSync()) await root.delete(recursive: true);
+  });
+
+  test(
+    'CID lookup leaves the database available for concurrent queue writes',
+    () async {
+      final service = PlaylistService();
+      await service.initialize();
+      final unresolved = music(id: 'BVslow');
+      final next = music(id: 'BVnext', cid: '2');
+      await service.addToPlaylist(unresolved);
+      final lookupStarted = Completer<void>();
+      final lookupResult = Completer<Music>();
+      final backfill = service.backfillMissingCids(
+        ensureCid: (_) {
+          lookupStarted.complete();
+          return lookupResult.future;
+        },
+      );
+      await lookupStarted.future;
+      try {
+        await service.addToPlaylist(next).timeout(const Duration(seconds: 3));
+      } finally {
+        lookupResult.complete(unresolved.copyWith(cid: '1'));
+        await backfill;
+      }
+      expect(service.currentPlaylist.value.map((track) => track.cid), [
+        '1',
+        '2',
+      ]);
+    },
+  );
+
+  test(
+    'v3 migration keeps display order across new favorites and restore',
+    () async {
+      final db = await openDb();
+      await db.execute('ALTER TABLE favorite DROP COLUMN sort_rank');
+      final legacy = List.generate(5, (i) => music(id: 'BVlegacy$i', cid: '1'));
+      for (var i = 0; i < legacy.length; i++) {
+        final track = legacy[i];
+        await db.insert('favorite', {
+          'music_id': track.id,
+          'cid': track.cid,
+          'payload': jsonEncode(track.toJson()),
+          'added_at': i ~/ 2, // Old imported favorites often share timestamps.
+        });
+      }
+      await db.setVersion(3);
+      await AppDatabase.instance.close();
+
+      List<String> ids(PlaylistService source) =>
+          source.favoritesSnapshot.map((track) => track.id).toList();
+      final expected = [
+        'BVlegacy4',
+        'BVlegacy0',
+        'BVlegacy1',
+        'BVlegacy2',
+        'BVlegacy3',
+      ];
+      final service = PlaylistService();
+      await service.initialize();
+      expect(ids(service), expected);
+
+      final first = music(id: 'BVnew1');
+      final second = music(id: 'BVnew2', cid: '1');
+      await service.addToFavorites(first);
+      await service.addToFavorites(second);
+      final withNew = [second.id, first.id, ...expected];
+      expect(ids(service), withNew);
+
+      final reopened = PlaylistService();
+      await reopened.initialize();
+      expect(ids(reopened), withNew);
+      await reopened.backfillMissingCids(
+        ensureCid: (track) async => track.copyWith(cid: '789'),
+      );
+      expect(reopened.favoritesSnapshot[1].cid, '789');
+      expect(ids(reopened), withNew);
+
+      final backup = await reopened.exportForBackup();
+      await reopened.importFromBackup(backup);
+      expect(ids(reopened), withNew);
+      final restored = PlaylistService();
+      await restored.initialize();
+      expect(ids(restored), withNew);
+      await restored.removeFromFavorites(second);
+      expect(ids(restored), [first.id, ...expected]);
+    },
+  );
+
+  test(
+    'favorites persist per part and publish the new list immediately',
+    () async {
+      final service = PlaylistService();
+      final first = music(id: 'BV10', cid: '1', title: 'Part 1');
+      final second = music(id: 'BV10', cid: '2', title: 'Part 2');
+
+      expect(await service.toggleFavorite(first), isTrue);
+      await Future.wait([
+        service.addToFavorites(second),
+        service.addToFavorites(second),
+      ]);
+      expect(service.favoritesSnapshot.map((m) => m.key), [
+        second.key,
+        first.key,
+      ]);
+
+      final reopened = PlaylistService();
+      await reopened.initialize();
+      expect(reopened.favoritesSnapshot.map((m) => m.key), [
+        second.key,
+        first.key,
+      ]);
+      expect(await reopened.toggleFavorite(second), isFalse);
+      expect(reopened.isFavorite(first), isTrue);
+      expect(reopened.isFavorite(second), isFalse);
+      expect(
+        (await reopened.getSystemPlaylistDetail('favorites'))?.songs.single.key,
+        first.key,
+      );
+    },
+  );
+
+  test('shuffle start, preload and rewind use the same queue order', () async {
+    final service = PlaylistService();
+    await service.initialize();
+    final queue = List.generate(12, (i) => music(id: 'BV$i'));
+    await service.addAllToPlaylist(queue);
+    final first = service.firstShuffleIndex()!;
+    service.setCurrentIndex(first);
+    final seen = {first};
+    var previous = first;
+    for (var i = 1; i < queue.length; i++) {
+      final next = service.getNextIndex(PlayMode.shuffle)!;
+      expect(service.getNextIndex(PlayMode.shuffle), next);
+      service.setCurrentIndex(next);
+      expect(service.getPreviousIndex(PlayMode.shuffle), previous);
+      service.rewindShuffle();
+      service.setCurrentIndex(previous);
+      expect(service.getNextIndex(PlayMode.shuffle), next);
+      service.setCurrentIndex(next);
+      expect(seen.add(next), isTrue);
+      previous = next;
+    }
   });
 
   group('加载时清理历史重复行', () {

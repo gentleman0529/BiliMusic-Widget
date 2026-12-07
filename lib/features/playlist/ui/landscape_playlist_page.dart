@@ -16,7 +16,7 @@ class LandscapePlaylistPage extends StatelessWidget {
   final Future<bool> Function(List<Music>)? onRemoveMany;
   final Future<void> Function(List<Music>) onCacheMany;
   final VoidCallback onPlayAll;
-  final VoidCallback onShufflePlay;
+  final VoidCallback onTogglePlayMode;
   final VoidCallback onToggleLike;
   final VoidCallback onAddToPlaylist;
   final VoidCallback onExportEntries;
@@ -35,7 +35,7 @@ class LandscapePlaylistPage extends StatelessWidget {
     this.onRemoveMany,
     required this.onCacheMany,
     required this.onPlayAll,
-    required this.onShufflePlay,
+    required this.onTogglePlayMode,
     required this.onToggleLike,
     required this.onAddToPlaylist,
     required this.onExportEntries,
@@ -60,7 +60,7 @@ class LandscapePlaylistPage extends StatelessWidget {
         onRemoveMany: onRemoveMany,
         onCacheMany: onCacheMany,
         onPlayAll: onPlayAll,
-        onShufflePlay: onShufflePlay,
+        onTogglePlayMode: onTogglePlayMode,
         onToggleLike: onToggleLike,
         onAddToPlaylist: onAddToPlaylist,
         onExportEntries: onExportEntries,

@@ -163,6 +163,7 @@ class _FakeApiService extends ApiService {
   _FakeApiService() : super(musicCache: _FakeCacheManager());
 
   final Map<String, Completer<({String path, String qualityId})>> pending = {};
+  final pendingCid = <String, Completer<Music>>{};
 
   @override
   Future<({String path, String qualityId})> getAudioUrl(
@@ -175,7 +176,8 @@ class _FakeApiService extends ApiService {
   }
 
   @override
-  Future<Music> ensureCid(Music music) async => music;
+  Future<Music> ensureCid(Music music) async =>
+      (await pendingCid[music.id]?.future) ?? music;
 
   void complete(String id, String path) {
     final completer = pending.remove(id);
@@ -210,6 +212,40 @@ Music _music(String id) => Music(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('slow CID lookup cannot override a later track selection', () async {
+    final slow = _music('BVslow');
+    final chosen = _music('BVchosen');
+    final audio = _FakeDualAudioService();
+    final playlist = _FakePlaylistService([slow, chosen], 0);
+    final cid = Completer<Music>();
+    final api = _FakeApiService()..pendingCid[slow.id] = cid;
+    final coordinator = PlayerCoordinator(
+      audioService: audio,
+      audioEffectsService: AudioEffectsService(),
+      settingsManager: SettingsManager(),
+      playlistService: playlist,
+      notificationService: NotificationService(),
+      apiService: api,
+      roamingService: RoamingService(
+        client: BiliClient(),
+        playlistService: playlist,
+      ),
+    );
+    addTearDown(coordinator.dispose);
+
+    final earlier = coordinator.playMusic(slow.copyWith(cid: ''));
+    final later = coordinator.playMusic(chosen);
+    await pumpEventQueue();
+    api.complete(chosen.id, '/cache/chosen.m4a');
+    await later;
+    cid.complete(slow);
+    await earlier;
+
+    expect(playlist.currentMusic?.key, chosen.key);
+    expect(audio.played, ['/cache/chosen.m4a']);
+    expect(api.pending, isEmpty);
+  });
 
   test('后选曲目先取流完成时，慢的旧曲不得在之后落到播放器上', () async {
     final m1 = _music('BV1');

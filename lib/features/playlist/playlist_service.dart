@@ -7,6 +7,9 @@ import 'package:sqflite/sqflite.dart';
 
 import 'package:bilimusic/core/storage/database.dart';
 import 'package:bilimusic/domain/play_mode.dart';
+
+import 'shuffle_session.dart';
+
 import 'package:bilimusic/domain/music.dart';
 import 'package:bilimusic/domain/playlist.dart';
 import 'package:bilimusic/domain/playlist_tag.dart';
@@ -44,8 +47,11 @@ class PlaylistService {
   /// 防止异步流程并发调用时竞态。
   /// PS: 写异步写的属于是。
   Future<void> _addQueue = Future<void>.value();
+  Future<void> _favoriteWrites = Future<void>.value();
 
-  PlaylistService();
+  PlaylistService({this._migrateLegacyData});
+
+  final Future<void> Function()? _migrateLegacyData;
 
   Database get _dbChecked {
     final db = _db;
@@ -61,6 +67,11 @@ class PlaylistService {
 
   Future<void> _doInitialize() async {
     _db = await AppDatabase.instance.database;
+    try {
+      await _migrateLegacyData?.call();
+    } catch (error) {
+      debugPrint('[PlaylistService] Failed to import legacy lists: $error');
+    }
     _defaultTagsCache = DefaultPlaylistTags.allTags;
     await _loadAll();
   }
@@ -75,163 +86,87 @@ class PlaylistService {
 
   // ==================== cid backfill ====================
 
-  /// 加载阶段回填：扫描当前播放列表/历史/收藏，对 cid 缺失的 item
-  /// 调用 [ensureCid] 拉详情补齐，并把补齐结果落盘 + 刷新内存镜像。
-  ///
-  /// 失败静默（debugPrint 留痕），调用方应 fire-and-forget。
-  ///
-  /// 关键约束：保留各表的"行身份/排序"列
-  /// - current_track.seq（AUTOINCREMENT）→ 用 seq 原地 UPDATE
-  /// - play_history.played_at → 删旧插新时透传
-  /// - favorite.added_at → 同上
-  /// 不走 [addToPlayHistory]/[addToFavorites] 等带副作用的公共方法，避免
-  /// "刚听过的歌置顶"语义把旧项打乱顺序。
+  /// 先从网络补齐元数据，再进行短事务，避免锁住播放队列和收藏写入。
   Future<void> backfillMissingCids({
     required Future<Music> Function(Music) ensureCid,
   }) async {
-    await _backfillCurrentPlaylist(ensureCid);
-    await _backfillPlayHistory(ensureCid);
-    await _backfillFavorites(ensureCid);
+    final requests = <String, Future<Music>>{};
+    Future<Music> resolve(Music track) =>
+        requests.putIfAbsent(track.id, () => ensureCid(track));
+    final queue = await _resolveMissingCids(_currentPlaylist.value, resolve);
+    await _writeResolvedCids('current_track', queue, _loadCurrentPlaylist);
+    final history = await _resolveMissingCids(_playHistory.value, resolve);
+    await _writeResolvedCids('play_history', history, _loadPlayHistory);
+    await _backfillFavorites(resolve);
   }
 
-  Future<void> _backfillCurrentPlaylist(
-    Future<Music> Function(Music) ensureCid,
+  Future<List<Music>> _resolveMissingCids(
+    List<Music> snapshot,
+    Future<Music> Function(Music) resolve,
   ) async {
-    final snapshot = List<Music>.from(_currentPlaylist.value);
-    var didUpdate = false;
-    await _dbChecked.transaction((txn) async {
-      for (var i = 0; i < snapshot.length; i++) {
-        final m = snapshot[i];
-        if (m.cid.isNotEmpty) continue;
-        try {
-          final updated = await ensureCid(m);
-          if (updated.cid.isEmpty || updated.cid == m.cid) continue;
-          final rows = await txn.query(
-            'current_track',
-            columns: ['seq'],
-            where: 'music_id = ? AND (cid = ? OR cid IS NULL)',
-            whereArgs: [updated.id, ''],
-            limit: 1,
-          );
-          if (rows.isEmpty) continue;
-          await txn.update(
-            'current_track',
-            {'cid': updated.cid, 'payload': jsonEncode(updated.toJson())},
-            where: 'seq = ?',
-            whereArgs: [rows.first['seq'] as int],
-          );
-          didUpdate = true;
-        } catch (e) {
-          debugPrint(
-            '[PlaylistService] backfill current_track cid failed for ${m.id}: $e',
-          );
+    final resolved = <Music>[];
+    for (final track in snapshot) {
+      if (track.cid.isNotEmpty || track.id.isEmpty) continue;
+      try {
+        final updated = await resolve(track);
+        if (updated.id == track.id && updated.cid.isNotEmpty) {
+          resolved.add(updated);
         }
-      }
-    });
-    if (!didUpdate) return;
-    // 重新读库而不是按索引改内存：ensureCid 可能把某条空 cid 行补成
-    // 队列里已有的分P，这里顺带做一次同一首曲目的收敛。
-    await _loadCurrentPlaylist();
-  }
-
-  Future<void> _backfillPlayHistory(
-    Future<Music> Function(Music) ensureCid,
-  ) async {
-    final snapshot = List<Music>.from(_playHistory.value);
-    final updates = <(int, Music)>[];
-    await _dbChecked.transaction((txn) async {
-      for (var i = 0; i < snapshot.length; i++) {
-        final m = snapshot[i];
-        if (m.cid.isNotEmpty) continue;
-        try {
-          final updated = await ensureCid(m);
-          if (updated.cid.isEmpty || updated.cid == m.cid) continue;
-          final rows = await txn.query(
-            'play_history',
-            columns: ['played_at'],
-            where: 'music_id = ? AND (cid = ? OR cid IS NULL)',
-            whereArgs: [updated.id, ''],
-            limit: 1,
-          );
-          if (rows.isEmpty) continue;
-          final playedAt = rows.first['played_at'] as int? ?? 0;
-          await txn.delete(
-            'play_history',
-            where: 'music_id = ? AND (cid = ? OR cid IS NULL)',
-            whereArgs: [updated.id, ''],
-          );
-          await txn.insert('play_history', {
-            'music_id': updated.id,
-            'cid': updated.cid,
-            'payload': jsonEncode(updated.toJson()),
-            'played_at': playedAt,
-          });
-          updates.add((i, updated));
-        } catch (e) {
-          debugPrint(
-            '[PlaylistService] backfill play_history cid failed for ${m.id}: $e',
-          );
-        }
-      }
-    });
-    if (updates.isEmpty) return;
-    final newList = List<Music>.from(_playHistory.value);
-    for (final (idx, updated) in updates) {
-      if (idx < newList.length) {
-        newList[idx] = updated;
+      } catch (error) {
+        debugPrint(
+          '[PlaylistService] backfill cid failed for ${track.id}: $error',
+        );
       }
     }
-    _playHistory.value = newList;
+    return resolved;
+  }
+
+  Future<void> _writeResolvedCids(
+    String table,
+    List<Music> resolved,
+    Future<void> Function() reload,
+  ) async {
+    if (resolved.isEmpty) return;
+    await _dbChecked.transaction((txn) async {
+      for (final track in resolved) {
+        await txn.update(
+          table,
+          {'cid': track.cid, 'payload': jsonEncode(track.toJson())},
+          where: 'music_id = ? AND (cid = ? OR cid IS NULL)',
+          whereArgs: [track.id, ''],
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+      }
+    });
+    await reload();
   }
 
   Future<void> _backfillFavorites(
     Future<Music> Function(Music) ensureCid,
   ) async {
-    final snapshot = List<Music>.from(_favorites.value);
-    final updates = <(int, Music)>[];
-    await _dbChecked.transaction((txn) async {
-      for (var i = 0; i < snapshot.length; i++) {
-        final m = snapshot[i];
-        if (m.cid.isNotEmpty) continue;
-        try {
-          final updated = await ensureCid(m);
-          if (updated.cid.isEmpty || updated.cid == m.cid) continue;
-          final rows = await txn.query(
+    final snapshot = _favorites.value;
+    for (final track in snapshot) {
+      if (track.cid.isNotEmpty) continue;
+      try {
+        final updated = await ensureCid(track);
+        if (updated.id != track.id || updated.cid.isEmpty) continue;
+        await _writeFavorite(() async {
+          final favorited = updated.copyWith(isFavorite: true);
+          final count = await _dbChecked.update(
             'favorite',
-            columns: ['added_at'],
+            {'cid': updated.cid, 'payload': jsonEncode(favorited.toJson())},
             where: 'music_id = ? AND (cid = ? OR cid IS NULL)',
-            whereArgs: [updated.id, ''],
-            limit: 1,
+            whereArgs: [track.id, ''],
+            conflictAlgorithm: ConflictAlgorithm.ignore,
           );
-          if (rows.isEmpty) continue;
-          final addedAt = rows.first['added_at'] as int? ?? 0;
-          await txn.delete(
-            'favorite',
-            where: 'music_id = ? AND (cid = ? OR cid IS NULL)',
-            whereArgs: [updated.id, ''],
-          );
-          await txn.insert('favorite', {
-            'music_id': updated.id,
-            'cid': updated.cid,
-            'payload': jsonEncode(updated.toJson()),
-            'added_at': addedAt,
-          });
-          updates.add((i, updated));
-        } catch (e) {
-          debugPrint(
-            '[PlaylistService] backfill favorite cid failed for ${m.id}: $e',
-          );
-        }
-      }
-    });
-    if (updates.isEmpty) return;
-    final newList = List<Music>.from(_favorites.value);
-    for (final (idx, updated) in updates) {
-      if (idx < newList.length) {
-        newList[idx] = updated;
+          if (count > 0) await _loadFavorites();
+        });
+      } catch (error) {
+        debugPrint(
+          '[PlaylistService] backfill favorite cid failed for ${track.id}: $error',
+        );
       }
     }
-    _favorites.value = newList;
   }
 
   // ==================== helpers ====================
@@ -436,9 +371,13 @@ class PlaylistService {
   }
 
   Future<void> _loadFavorites() async {
-    final rows = await _dbChecked.query('favorite');
+    final rows = await _dbChecked.query(
+      'favorite',
+      columns: ['payload'],
+      orderBy: 'sort_rank DESC, rowid DESC',
+    );
     _favorites.value = rows
-        .map((r) => _decodeMusic(r['payload'] as String))
+        .map((row) => _decodeMusic(row['payload'] as String))
         .whereType<Music>()
         .toList();
   }
@@ -509,8 +448,30 @@ class PlaylistService {
 
   // ==================== current playlist ====================
 
+  ShuffleSession? _shuffle;
+
+  void resetShuffle({bool start = false}) {
+    _shuffle = null;
+    if (start) _shuffleForCurrentQueue(null);
+  }
+
+  ShuffleSession _shuffleForCurrentQueue(Random? random) {
+    final session = _shuffle ??= ShuffleSession(random ?? Random());
+    session.sync(_currentPlaylist.value);
+    final current = currentMusic;
+    if (current != null) session.select(current.key);
+    return session;
+  }
+
+  int? firstShuffleIndex() =>
+      _shuffleForCurrentQueue(null).next(_playHistory.value);
+
+  void rewindShuffle() => _shuffle?.rewind();
+
   void setCurrentIndex(int index) {
     if (index >= 0 && index < _currentPlaylist.value.length) {
+      _shuffle?.sync(_currentPlaylist.value);
+      _shuffle?.select(_currentPlaylist.value[index].key);
       _currentIndex.value = index;
     } else {
       _currentIndex.value = null;
@@ -646,6 +607,7 @@ class PlaylistService {
 
   Future<void> clearPlaylist() async {
     await _dbChecked.delete('current_track');
+    resetShuffle();
     _currentPlaylist.value = [];
     _currentIndex.value = null;
   }
@@ -714,12 +676,7 @@ class PlaylistService {
       case PlayMode.loop:
         return currentIdx;
       case PlayMode.shuffle:
-        final rng = random ?? Random();
-        var idx = rng.nextInt(list.length);
-        while (idx == currentIdx && list.length > 1) {
-          idx = rng.nextInt(list.length);
-        }
-        return idx;
+        return _shuffleForCurrentQueue(random).next(_playHistory.value);
     }
   }
 
@@ -733,12 +690,7 @@ class PlaylistService {
       case PlayMode.loop:
         return currentIdx;
       case PlayMode.shuffle:
-        final rng = random ?? Random();
-        var idx = rng.nextInt(list.length);
-        while (idx == currentIdx && list.length > 1) {
-          idx = rng.nextInt(list.length);
-        }
-        return idx;
+        return _shuffleForCurrentQueue(random).previous;
     }
   }
 
@@ -806,40 +758,62 @@ class PlaylistService {
     return _findMusicIndex(_favorites.value, music) != -1;
   }
 
-  Future<bool> toggleFavorite(Music music) async {
-    if (isFavorite(music)) {
-      await removeFromFavorites(music);
-      return false;
-    } else {
-      await addToFavorites(music);
-      return true;
-    }
-  }
-
-  Future<void> addToFavorites(Music music) async {
-    final favorited = music.copyWith(isFavorite: true);
-    await _dbChecked.insert('favorite', {
-      'music_id': music.id,
-      'cid': music.cid,
-      'payload': jsonEncode(favorited.toJson()),
-      'added_at': DateTime.now().millisecondsSinceEpoch,
-    }, conflictAlgorithm: ConflictAlgorithm.replace);
-    _favorites.value = [..._favorites.value, favorited];
-    await _propagateFavoriteFlag(favorited, true);
-  }
-
-  Future<void> removeFromFavorites(Music music) async {
-    if (_findMusicIndex(_favorites.value, music) == -1) return;
-    final unfavorited = music.copyWith(isFavorite: false);
-    await _dbChecked.delete(
-      'favorite',
-      where: 'music_id = ? AND cid = ?',
-      whereArgs: [music.id, music.cid],
+  Future<T> _writeFavorite<T>(Future<T> Function() action) {
+    final write = _favoriteWrites.then((_) async {
+      await initialize();
+      return action();
+    });
+    _favoriteWrites = write.then<void>(
+      (_) {},
+      onError: (Object error, StackTrace stackTrace) {},
     );
-    final newFavs = List<Music>.from(_favorites.value)
-      ..removeWhere((m) => m.key == music.key);
-    _favorites.value = newFavs;
-    await _propagateFavoriteFlag(unfavorited, false);
+    return write;
+  }
+
+  Future<bool> toggleFavorite(Music music) => _writeFavorite(() async {
+    final added = !isFavorite(music);
+    await _setFavorite(music, added);
+    return added;
+  });
+
+  Future<void> addToFavorites(Music music) =>
+      _writeFavorite(() => _setFavorite(music, true));
+
+  Future<void> removeFromFavorites(Music music) =>
+      _writeFavorite(() => _setFavorite(music, false));
+
+  Future<void> _setFavorite(Music music, bool favorite) async {
+    if (favorite == isFavorite(music)) return;
+    final updated = music.copyWith(isFavorite: favorite);
+    if (favorite) {
+      await _dbChecked.rawInsert(
+        'INSERT OR REPLACE INTO favorite (music_id, cid, payload, added_at, sort_rank) '
+        'SELECT ?, ?, ?, ?, COALESCE(MAX(sort_rank), 0) + 1 FROM favorite',
+        [
+          music.id,
+          music.cid,
+          jsonEncode(updated.toJson()),
+          DateTime.now().millisecondsSinceEpoch,
+        ],
+      );
+      _favorites.value = [updated, ..._favorites.value];
+    } else {
+      await _dbChecked.delete(
+        'favorite',
+        where: 'music_id = ? AND cid = ?',
+        whereArgs: [music.id, music.cid],
+      );
+      _favorites.value = _favorites.value
+          .where((track) => track.key != music.key)
+          .toList();
+    }
+
+    try {
+      await _propagateFavoriteFlag(updated, favorite);
+    } catch (error) {
+      // 收藏本身已落盘，附带的镜像更新失败不改变结果。
+      debugPrint('Failed to update favorite flag in other lists: $error');
+    }
   }
 
   /// 把 `isFavorite` 标志同步到当前播放列表 / 播放历史的镜像和落盘行里，
@@ -849,9 +823,10 @@ class PlaylistService {
     for (var i = 0; i < list.length; i++) {
       if (list[i].key == updated.key) {
         final newList = List<Music>.from(list);
-        newList[i] = updated;
+        final track = list[i].copyWith(isFavorite: isFavorite);
+        newList[i] = track;
         _currentPlaylist.value = newList;
-        await _replacePayload('current_track', updated);
+        await _replacePayload('current_track', track);
         break;
       }
     }
@@ -860,9 +835,10 @@ class PlaylistService {
     for (var i = 0; i < history.length; i++) {
       if (history[i].key == updated.key) {
         final newHistory = List<Music>.from(history);
-        newHistory[i] = updated;
+        final track = history[i].copyWith(isFavorite: isFavorite);
+        newHistory[i] = track;
         _playHistory.value = newHistory;
-        await _replacePayload('play_history', updated);
+        await _replacePayload('play_history', track);
         break;
       }
     }
@@ -873,10 +849,13 @@ class PlaylistService {
         where: 'playlist_id = ? AND music_id = ? AND cid = ?',
         whereArgs: [playlist.id, updated.id, updated.cid],
       );
-      if (rows.isNotEmpty) {
+      final track = rows.isEmpty
+          ? null
+          : _decodeMusic(rows.first['payload'] as String);
+      if (track != null) {
         await _replacePayload(
           'playlist_song',
-          updated,
+          track.copyWith(isFavorite: isFavorite),
           wherePlaylistId: playlist.id,
         );
       }
@@ -1284,7 +1263,10 @@ class PlaylistService {
   }
 
   /// 备份导入: 接受 `data_migration_page.dart` 旧格式的 map。
-  Future<void> importFromBackup(Map<String, dynamic> data) async {
+  Future<void> importFromBackup(Map<String, dynamic> data) =>
+      _writeFavorite(() => _restoreBackup(data));
+
+  Future<void> _restoreBackup(Map<String, dynamic> data) async {
     final db = _dbChecked;
     await db.transaction((txn) async {
       await txn.delete('current_track');
@@ -1316,6 +1298,7 @@ class PlaylistService {
                 row['played_at'] = now - i++;
               } else if (table == 'favorite') {
                 row['added_at'] = now;
+                row['sort_rank'] = list.length - i++;
               }
               await txn.insert(
                 table,
@@ -1445,7 +1428,7 @@ class PlaylistService {
   }
 
   /// 清除所有列表数据。Settings/cookies/login 不在范围内。
-  Future<void> clearAllUserData() async {
+  Future<void> clearAllUserData() => _writeFavorite(() async {
     final db = _dbChecked;
     await db.transaction((txn) async {
       await txn.delete('current_track');
@@ -1457,7 +1440,7 @@ class PlaylistService {
       await txn.delete('kv');
     });
     await _loadAll();
-  }
+  });
 
   Future<void> dispose() async {
     // sqflite 数据库由 AppDatabase 单例持有, 此处不需要关闭

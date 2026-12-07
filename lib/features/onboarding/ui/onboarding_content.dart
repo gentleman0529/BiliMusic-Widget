@@ -39,7 +39,7 @@ class OnboardingPageSpec {
 ///
 /// 面向首次启动与「设置 → 关于应用 → 查看引导」回看：按「欢迎 → 账号与收藏 →
 /// 搜索与漫游 → 播放与音效 → 离线缓存 → 主题外观 → 宽屏布局 →
-/// 动态歌词 → 局域网同步 → 开始听歌」的顺序介绍 BiliMusic 的核心体验。
+/// 动态歌词 → 开始听歌」的顺序介绍 BiliMusic 的核心体验。
 const List<OnboardingPageSpec> onboardingPages = <OnboardingPageSpec>[
   OnboardingPageSpec(
     kicker: 'BILIMUSIC',
@@ -100,18 +100,11 @@ const List<OnboardingPageSpec> onboardingPages = <OnboardingPageSpec>[
     visualSize: Size(340, 395),
   ),
   OnboardingPageSpec(
-    kicker: 'CONNECT',
-    title: '多台设备，接力去听',
-    subtitle: '同一局域网下自动发现设备，扫码配对后即可在电脑、手机间\n实时同步播放队列，也能跨设备遥控切歌。',
-    visual: OnboardingSyncVisual(),
-    visualSize: Size(340, 385),
-  ),
-  OnboardingPageSpec(
     kicker: 'PERFORMANCE',
     title: '内存性能，大幅优化',
     subtitle: '常驻内存消耗砍掉约43%，\n同时大幅优化了组件和页面的渲染开销。',
     visual: OnboardingPerformanceVisual(),
-    visualSize: Size(380, 400),
+    visualSize: Size(380, 440),
   ),
   OnboardingPageSpec(
     kicker: 'READY',

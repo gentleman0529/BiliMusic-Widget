@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:super_context_menu/super_context_menu.dart';
+import 'package:bilimusic/shared/ui/menu/app_context_menu.dart';
 
 import 'package:bilimusic/domain/artist.dart';
 import 'package:bilimusic/domain/hot_song.dart';
@@ -120,7 +120,7 @@ void main() {
     expect(find.textContaining('万热度'), findsNWidgets(2));
 
     // 可播的曲目行都挂上了右键 / 长按菜单（热歌 2 + 排行 2 + 推荐 1）
-    expect(find.byType(ContextMenuWidget), findsNWidgets(5));
+    expect(find.byType(AppContextMenu), findsNWidgets(5));
   });
 
   testWidgets('没有可用稿件的热歌行不挂右键菜单', (tester) async {
@@ -173,7 +173,7 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.text('不可播热歌'), findsOneWidget);
     // 不可播的热歌行不接管菜单，其余三行（可播热歌 / 排行 / 推荐）各一个。
-    expect(find.byType(ContextMenuWidget), findsNWidgets(3));
+    expect(find.byType(AppContextMenu), findsNWidgets(3));
   });
 
   testWidgets('窄屏（手机竖屏）下不溢出', (tester) async {

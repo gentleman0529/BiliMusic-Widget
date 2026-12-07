@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="local.gentleman.musicfreeglass"
+    android:versionCode="11"
+    android:versionName="4.6.0-bili">
+
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
+
+    <!-- 前台服务（specialUse）/ 通知 / 开机自启 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- Android 11+ 包可见性：需要看到并绑定 MusicFree 的 MediaSession -->
+    <queries>
+        <package android:name="fun.upup.musicfree" />
+        <package android:name="github.naivg.bilimusic" />
+        <package android:name="local.gentleman.bilimusic" />
+    </queries>
+
+    <application android:forceQueryable="true"
+        android:theme="@style/AppTheme"
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- 常驻前台服务：持有 MediaController 回调 + 2 秒轮询兜底 -->
+        <service
+            android:name=".GlassService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="实时读取 MusicFree 的媒体会话与通知，刷新桌面毛玻璃组件" />
+        </service>
+
+        <!-- 通知监听：拿封面大图与 artist 兜底 -->
+        <service
+            android:name=".MusicListener"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!-- 组件本身只负责拉起服务，渲染全在 GlassService 里做 -->
+        <receiver
+            android:name=".GlassWidget"
+            android:label="@string/widget_description"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+    <provider android:name=".ModeProvider" android:grantUriPermissions="true" android:authorities="local.gentleman.musicfreeglass.mode" android:exported="true" />
+    </application>
+</manifest>

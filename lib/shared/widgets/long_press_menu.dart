@@ -1,21 +1,38 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:bilimusic/app/app_providers.dart';
-import 'package:bilimusic/domain/lan_sync_mode.dart';
-import 'package:bilimusic/domain/peer_device.dart';
 import 'package:bilimusic/features/player/logic/player_coordinator.dart';
 import 'package:bilimusic/features/playlist/playlist_service.dart';
 import 'package:bilimusic/domain/music.dart';
 import 'package:bilimusic/domain/playlist.dart';
 import 'package:bilimusic/domain/up_profile.dart';
 import 'package:bilimusic/app/shells/shell_page_manager.dart';
-import 'package:bilimusic/features/lan_sync/lan_sync_providers.dart';
 import 'package:bilimusic/features/offline/offline_providers.dart';
 import 'package:bilimusic/features/playlist/playlist_providers.dart';
 import 'package:bilimusic/shared/ui/controls/bm_field.dart';
 import 'package:bilimusic/shared/ui/overlay/bm_dialog.dart';
 import 'package:bilimusic/shared/utils/share_helpers.dart';
 import 'package:super_context_menu/super_context_menu.dart';
+
+Future<void> openMusicDetail(
+  BuildContext context,
+  Music music,
+  PlayerCoordinator player,
+) async {
+  try {
+    if (!(player.currentMusic?.sameTrackAs(music) ?? false)) {
+      await player.playMusic(music);
+    }
+    if (context.mounted && (player.currentMusic?.sameTrackAs(music) ?? false)) {
+      ShellPageManager.instance.goToDetail();
+    }
+  } catch (error) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('打开详情失败: $error')));
+    }
+  }
+}
 
 /// Builds a context menu for the given music.
 ///
@@ -34,6 +51,11 @@ Menu buildMusicContextMenu({
 
   return Menu(
     children: [
+      MenuAction(
+        title: '歌曲详情',
+        image: MenuImage.icon(Icons.music_note_outlined),
+        callback: () => openMusicDetail(context, music, playerCoordinator),
+      ),
       MenuAction(
         title: '播放',
         image: MenuImage.icon(Icons.play_arrow),
@@ -121,8 +143,6 @@ Menu buildMusicContextMenu({
         ),
       ],
       MenuSeparator(),
-      _buildPushToDeviceSubmenu(context, music),
-      MenuSeparator(),
       if (ref != null)
         MenuAction(
           title: '离线缓存',
@@ -166,6 +186,33 @@ Menu _buildAddToPlaylistSubmenu(
         image: MenuImage.icon(Icons.add),
         callback: () => _createNewPlaylist(context, playlistService),
       ),
+      MenuSeparator(),
+      MenuAction(
+        title: '我的收藏',
+        image: MenuImage.icon(Icons.favorite_outline),
+        callback: () async {
+          try {
+            if (playlistService.isFavorite(music)) {
+              if (context.mounted) {
+                ScaffoldMessenger.of(
+                  context,
+                ).showSnackBar(const SnackBar(content: Text('该歌曲已在"我的收藏"中')));
+              }
+            } else {
+              await playlistService.addToFavorites(music);
+              if (context.mounted) {
+                ScaffoldMessenger.of(context)
+                    .showSnackBar(const SnackBar(content: Text('已添加到"我的收藏"')));
+              }
+            }
+          } catch (e) {
+            if (context.mounted) {
+              ScaffoldMessenger.of(context)
+                  .showSnackBar(SnackBar(content: Text('添加失败: $e')));
+            }
+          }
+        },
+      ),
       if (userPlaylists.isNotEmpty) MenuSeparator(),
       ...userPlaylists.map(
         (playlist) => MenuAction(
@@ -187,12 +234,6 @@ Menu _buildAddToPlaylistSubmenu(
           },
         ),
       ),
-      if (userPlaylists.isEmpty)
-        MenuAction(
-          title: '暂无歌单',
-          attributes: const MenuActionAttributes(disabled: true),
-          callback: () {},
-        ),
     ],
   );
 }
@@ -224,94 +265,6 @@ Future<void> _openArtist(BuildContext context, Music music) async {
       face: detailed.artist.face,
     ),
   );
-}
-
-/// 构建"推送到设备"子菜单。
-///
-/// 仅列出已配对 + 已连接 + 对端模式为 private 的对端；
-/// 没有可推设备时仍保留外壳并显示 disabled "暂无可用设备"，
-/// 避免用户不知道该功能存在。
-Menu _buildPushToDeviceSubmenu(BuildContext context, Music music) {
-  List<PeerDevice> eligible = const [];
-  try {
-    final container = ProviderScope.containerOf(context);
-    final peersAsync = container.read(peersProvider);
-    final peers = peersAsync.asData?.value ?? const <PeerDevice>[];
-    eligible =
-        peers
-            .where(
-              (p) =>
-                  p.isPaired && p.isConnected && p.mode == LanSyncMode.private,
-            )
-            .toList()
-          ..sort((a, b) => a.name.compareTo(b.name));
-  } catch (_) {
-    // riverpod 不可用（如 widget 被脱离 ProviderScope 测试）—— 当作无可用设备
-    eligible = const [];
-  }
-
-  return Menu(
-    title: '推送到设备',
-    image: MenuImage.icon(Icons.cast_connected),
-    children: [
-      if (eligible.isEmpty)
-        MenuAction(
-          title: '暂无可用设备',
-          attributes: const MenuActionAttributes(disabled: true),
-          callback: () {},
-        )
-      else
-        ...eligible.map(
-          (peer) => MenuAction(
-            title: peer.name,
-            image: MenuImage.icon(_platformIcon(peer.platform)),
-            callback: () => _pushToDevice(context, music, peer),
-          ),
-        ),
-    ],
-  );
-}
-
-Future<void> _pushToDevice(
-  BuildContext context,
-  Music music,
-  PeerDevice peer,
-) async {
-  if (!context.mounted) return;
-  final messenger = ScaffoldMessenger.of(context);
-  final container = ProviderScope.containerOf(context);
-  final lanSvc = container.read(lanSyncServiceProvider);
-  try {
-    // 推送前补齐 cid，保证对端拿到即可播放
-    final detailed = await container.read(apiServiceProvider).ensureCid(music);
-    final sent = lanSvc.pushMusicToPeer(peer.id, detailed);
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(
-          sent
-              ? '已推送到"${peer.name}"：${detailed.title}'
-              : '推送失败："${peer.name}"未处于私有连接状态',
-        ),
-      ),
-    );
-  } catch (e) {
-    messenger.showSnackBar(SnackBar(content: Text('推送失败: $e')));
-  }
-}
-
-/// 为对端平台选一个粗略的图标：mobile / desktop / 其它。
-IconData _platformIcon(String platform) {
-  switch (platform) {
-    case 'android':
-    case 'ios':
-      return Icons.smartphone;
-    case 'windows':
-    case 'macos':
-    case 'linux':
-      return Icons.desktop_mac;
-    default:
-      return Icons.devices;
-  }
 }
 
 Future<void> _createNewPlaylist(

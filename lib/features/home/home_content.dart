@@ -10,11 +10,9 @@ import 'package:bilimusic/features/auth/user_providers.dart';
 import 'package:bilimusic/features/home/logic/home_section_limits.dart';
 import 'package:bilimusic/features/home/logic/recommendation_manager.dart';
 import 'package:bilimusic/features/home/widgets/greeting_card.dart';
-import 'package:bilimusic/features/home/widgets/home_hero.dart';
 import 'package:bilimusic/features/home/widgets/home_music_card.dart';
 import 'package:bilimusic/features/home/widgets/playlist_card.dart';
 import 'package:bilimusic/features/home/widgets/track_row.dart';
-import 'package:bilimusic/features/player/models/player_state.dart';
 import 'package:bilimusic/features/player/playback_providers.dart';
 import 'package:bilimusic/features/playlist/playlist_providers.dart';
 import 'package:bilimusic/features/search/search_providers.dart';
@@ -124,6 +122,7 @@ class _HomeContentState extends ConsumerState<HomeContent> {
   }
 
   Future<void> _updateGuessYouLike() async {
+    if (!mounted) return;
     // 画像先保证够新（内部 24h 节流），失败不挡猜你喜欢更新
     TasteProfile? taste;
     try {
@@ -131,6 +130,7 @@ class _HomeContentState extends ConsumerState<HomeContent> {
     } catch (e) {
       debugPrint('[HomeContent] 画像更新失败，本次不重排: $e');
     }
+    if (!mounted) return;
     await _recommendationManager.updateGuessYouLike(
       ref.read(playHistoryProvider),
       playlistService: ref.read(playlistServiceProvider),
@@ -192,33 +192,6 @@ class _HomeContentState extends ConsumerState<HomeContent> {
     ref.read(playbackCommandsProvider.notifier).playMusic(music);
   }
 
-  Future<void> _togglePlay() async {
-    final commands = ref.read(playbackCommandsProvider.notifier);
-    final current = ref.read(currentMusicProvider);
-    if (current == null) {
-      final songs = _dailyRecommendedSongs;
-      if (songs.isEmpty) return;
-      await commands.playMusic(songs.first);
-      return;
-    }
-    final playing = ref.read(playerStateProvider) is PlayerPlaying;
-    if (playing) {
-      await commands.pause();
-    } else {
-      await commands.resume();
-    }
-  }
-
-  /// 点舞台卡：正在播的就是这首时进详情，否则直接播它。
-  void _onHeroTap(Music music) {
-    final current = ref.read(currentMusicProvider);
-    if (current != null && current.sameTrackAs(music)) {
-      ShellPageManager.instance.push(ShellPage.detail);
-      return;
-    }
-    _playMusic(music);
-  }
-
   // ---------------------------------------------------------------- 构建
 
   bool _isWide(BuildContext context) {
@@ -245,8 +218,6 @@ class _HomeContentState extends ConsumerState<HomeContent> {
 
   Widget _buildPortrait(BuildContext context) {
     final now = DateTime.now();
-    final current = ref.watch(currentMusicProvider);
-    final heroMusic = current ?? _firstOrNull(_personalSongs);
 
     return ListView(
       // 底部留白给竖屏壳的浮动迷你条 / Dock，内容可以滚到它们下面。
@@ -262,20 +233,6 @@ class _HomeContentState extends ConsumerState<HomeContent> {
             onStartRoam: _openRoamOnboarding,
           ),
         ),
-        if (heroMusic != null) ...[
-          const SizedBox(height: BmTokens.s4),
-          Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: BmTokens.pageInsetWide,
-            ),
-            child: HomeHeroCard(
-              music: heroMusic,
-              eyebrow: current == null ? '从推荐继续' : '继续聆听',
-              onTap: () => _onHeroTap(heroMusic),
-              onTogglePlay: _togglePlay,
-            ),
-          ),
-        ],
         _buildSectionHeader(
           '为你推荐',
           wide: false,
@@ -300,8 +257,6 @@ class _HomeContentState extends ConsumerState<HomeContent> {
 
   Widget _buildWide(BuildContext context) {
     final now = DateTime.now();
-    final current = ref.watch(currentMusicProvider);
-    final heroMusic = current ?? _firstOrNull(_personalSongs);
     final history = ref.watch(playHistoryProvider).take(12).toList();
 
     return ListView(
@@ -309,14 +264,6 @@ class _HomeContentState extends ConsumerState<HomeContent> {
       children: [
         _buildHeader(context, wide: true, now: now),
         const SizedBox(height: BmTokens.s5),
-        if (heroMusic != null)
-          HomeHeroCard(
-            music: heroMusic,
-            wide: true,
-            eyebrow: current == null ? '从推荐继续' : '继续聆听',
-            onTap: () => _onHeroTap(heroMusic),
-            onTogglePlay: _togglePlay,
-          ),
         _buildSectionHeader(
           '为你推荐',
           wide: true,
@@ -702,9 +649,6 @@ class _HomeContentState extends ConsumerState<HomeContent> {
         scaler.scale(type.caption.fontSize!) * type.caption.height!;
     return BmTokens.s2 + titleLine * 2 + 1 + subtitleLine;
   }
-
-  static Music? _firstOrNull(List<Music> songs) =>
-      songs.isEmpty ? null : songs.first;
 }
 
 /// 页头右侧的描边胶囊按钮（横屏「开始漫游 / 随便听听」）。

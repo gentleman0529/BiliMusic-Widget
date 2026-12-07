@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:bilimusic/core/network/bili_client.dart';
 import 'package:bilimusic/core/network/passport_store.dart';
 import 'package:bilimusic/core/storage/cache_manager.dart';
+import 'package:bilimusic/core/storage/database.dart';
 import 'package:bilimusic/core/storage/size_lru_cache.dart';
 import 'package:bilimusic/core/network/api_service.dart';
 import 'package:bilimusic/features/player/logic/audio_focus_service.dart';
@@ -23,9 +24,6 @@ import 'package:bilimusic/features/player/pip/pip_service.dart';
 import 'package:bilimusic/features/roam/roaming_service.dart';
 import 'package:bilimusic/features/taste/services/taste_profile_service.dart';
 import 'package:bilimusic/features/taste/services/taste_worker.dart';
-import 'package:bilimusic/features/lan_sync/services/device_identity.dart';
-import 'package:bilimusic/features/lan_sync/services/lan_sync_service.dart';
-import 'package:bilimusic/features/lan_sync/services/pairing_service.dart';
 import 'package:bilimusic/features/home/logic/recommendation_manager.dart';
 import 'package:bilimusic/features/offline/services/offline_cache_service.dart';
 import 'package:bilimusic/app/tray_menu.dart';
@@ -110,7 +108,9 @@ final audioEffectsServiceProvider = Provider<AudioEffectsService>((ref) {
 // ==================== 持久化播放列表 ====================
 
 final playlistServiceProvider = Provider<PlaylistService>((ref) {
-  final svc = PlaylistService();
+  final svc = PlaylistService(
+    migrateLegacyData: AppDatabase.instance.migrateFromPrefsOnce,
+  );
   // 异步初始化 DB；UI 通过 playlist providers 订阅初始化后的数据。
   svc.initialize();
   ref.onDispose(svc.dispose);
@@ -313,21 +313,6 @@ final lyricProgressSourceProvider = Provider<PlayerLyricProgressSource>((ref) {
   return source;
 });
 
-// ==================== 局域网同步 ====================
-
-final deviceIdentityProvider = Provider<DeviceIdentity>((ref) {
-  final id = DeviceIdentity();
-  id.load();
-  ref.onDispose(() {});
-  return id;
-});
-
-final pairingServiceProvider = Provider<PairingService>((ref) {
-  final svc = PairingService();
-  svc.load();
-  return svc;
-});
-
 // ==================== 桌面托盘 ====================
 
 /// 托盘右键菜单：曲目信息 / 播放控制 / 收藏 / 播放模式 / 页面入口 / 退出。
@@ -341,16 +326,4 @@ final trayMenuProvider = Provider<TrayMenu>((ref) {
   );
   ref.onDispose(menu.dispose);
   return menu;
-});
-
-final lanSyncServiceProvider = Provider<LanSyncService>((ref) {
-  final svc = LanSyncService(
-    identity: ref.watch(deviceIdentityProvider),
-    pairing: ref.watch(pairingServiceProvider),
-    settings: ref.watch(settingsManagerProvider),
-    coordinator: ref.watch(playerCoordinatorProvider),
-  );
-  svc.start();
-  ref.onDispose(svc.stop);
-  return svc;
 });

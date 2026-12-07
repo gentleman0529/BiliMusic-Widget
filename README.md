@@ -4,7 +4,7 @@
   # BiliMusic
 
   <p><strong>刷 B 站的音乐，值得一个正经的播放器。</strong></p>
-  <p>基于 Flutter 的 B 站音乐播放器 · 跨平台 · GUI/TUI/Vela/Extension · 漫游发现 · 局域网同步</p>
+  <p>基于 Flutter 的 B 站音乐播放器 · 跨平台 · GUI/TUI/Vela/Extension · 漫游发现 · 歌曲评论</p>
 
   <p>
     <a href="https://github.com/NaivG/bilimusic/releases"><img src="https://img.shields.io/github/v/release/NaivG/bilimusic?label=release&sort=semver" alt="Latest release"></a>
@@ -21,9 +21,11 @@
   <a href="https://trendshift.io/repositories/319657?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-319657" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/319657/daily?language=Dart" alt="NaivG%2Fbilimusic | Trendshift" width="250" height="55"/></a>
 </div>
 
+> 这里是基于 [NaivG/BiliMusic](https://github.com/NaivG/BiliMusic) 的 **BiliMusic 组件版**，沿用原作的 AGPL-3.0 许可。4×2 唱片组件已经集成到 Android 主应用，可在系统桌面的小组件列表中添加「BiliMusic 唱片」。下方原项目的下载、社区和贡献链接指向原作。组件版的安装与构建见 [构建说明](项目交接.md)。
+
 
 BiliMusic 是一个用 Flutter 写的 B 站音乐播放器，一套代码覆盖 Windows、Linux、Android 和 HarmonyOS，macOS 和 iOS 是实验性支持，另外还有小米 Vela 手表端和 Chrome 扩展。
-它只做播放器该做的事：搜索、整理、连续播放、跨设备同步。
+它只做播放器该做的事：搜索、整理、连续播放、查看评论。
 
 <div align="center">
   <sub>如果这个项目对你有帮助，欢迎 ⭐ Star 支持一下！</sub>
@@ -46,7 +48,7 @@ BiliMusic 是一个用 Flutter 写的 B 站音乐播放器，一套代码覆盖 
 - [用法](#用法)
   - [常用入口](#常用入口)
   - [漫游模式](#漫游模式)
-  - [设备同步](#设备同步)
+  - [歌曲评论](#歌曲评论)
 - [核心特性](#核心特性)
   - [发现与推荐](#发现与推荐)
   - [播放体验](#播放体验)
@@ -198,7 +200,7 @@ Chrome 扩展端（MV3），同样和主项目不共享代码与包管理，需�
 典型路径：
 
 ```text
-搜索内容 → 加入歌单 → 开始播放 → 匹配歌词与主题 → 漫游扩展 → 局域网同步
+搜索内容 → 加入歌单 → 开始播放 → 匹配歌词与主题 → 漫游扩展 → 查看歌曲评论
 ```
 
 ### 常用入口
@@ -208,7 +210,7 @@ Chrome 扩展端（MV3），同样和主项目不共享代码与包管理，需�
 | 首页 | 推荐、猜你喜欢、播放历史 |
 | 搜索 | 通过关键词 / BV / AV 查找 B 站音乐内容 |
 | 歌单 | 管理本地歌单与导入的收藏夹 |
-| 个人中心 | 用户信息、收藏、历史、漫游、设备同步 |
+| 个人中心 | 用户信息、收藏、历史、漫游 |
 | 设置 | 主题、外观、播放、音效与均衡器、音频输出、缓存等偏好 |
 
 ### 漫游模式
@@ -218,9 +220,9 @@ Chrome 扩展端（MV3），同样和主项目不共享代码与包管理，需�
 3. 选择「相似 / 平衡 / 探索」风格。
 4. 队列接近末尾时自动发现并补充相关歌曲。
 
-### 设备同步
+### 歌曲评论
 
-在同一个局域网里打开设备同步，应用会用 mDNS 找设备，扫码或发配对请求建立信任，之后就能同步播放状态和队列，也能远程控制。
+播放详情页可以查看歌曲对应的 B 站投稿评论。
 
 ---
 
@@ -252,7 +254,7 @@ Chrome 扩展端（MV3），同样和主项目不共享代码与包管理，需�
 
 - 本地歌单：创建、编辑、删除、拖拽排序、滑动删除。
 - 导入 B 站收藏夹，并跟踪同步状态。
-- mDNS 局域网发现 + TCP 二维码配对 + 远程播放控制。
+- 播放详情页浏览 B 站投稿评论。
 - 支持手表、折叠屏外屏与近方形 PiP 窗口布局。
 
 ### TUI 客户端
@@ -312,7 +314,7 @@ Android 走 `flutter_app_update` 下载 APK 再拉起系统安装页，13 及以
 
 项目里有四个并列的客户端：Flutter 主端（`lib/`）、终端客户端（`bin/`）、小米 Vela 手表端（`vela/`）、Chrome 扩展（`extension/`）。主端和终端客户端共用同一套纯 Dart 的网络与存储层，OpenHarmony 宿主（`ohos/`）也复用 `lib/`；Vela 和扩展则各自独立，只跟主项目共用 B 站接口协议。
 
-技术选型上，Flutter 一套代码覆盖桌面和移动端，Riverpod 管状态与依赖注入，音频解码交给 mpv_audio_kit（libmpv），局域网同步用 mDNS 发现加 TCP 配对。代码按 UI / 状态 / 编排 / 领域模型 / 基础设施分层，`lib/core/` 保持纯 Dart 以便 TUI 复用；长生命周期服务只在 `lib/app/app_providers.dart` 这一处组合根创建与释放，UI 只消费 Provider。
+技术选型上，Flutter 一套代码覆盖桌面和移动端，Riverpod 管状态与依赖注入，音频解码交给 mpv_audio_kit（libmpv）。代码按 UI / 状态 / 编排 / 领域模型 / 基础设施分层，`lib/core/` 保持纯 Dart 以便 TUI 复用；长生命周期服务只在 `lib/app/app_providers.dart` 这一处组合根创建与释放，UI 只消费 Provider。
 
 分层职责、一次播放请求的路径、完整目录结构、启动与退出顺序、网络与存储模型、平台差异与架构约束，见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
@@ -328,7 +330,6 @@ Android 走 `flutter_app_update` 下载 APK 再拉起系统安装页，13 及以
 | [audio_service_win](https://github.com/NaivG/audio_service_win) · [audio_service_mpris](https://pub.dev/packages/audio_service_mpris) | Windows SMTC + Linux MPRIS 媒体控制 |
 | [tray_manager](https://pub.dev/packages/tray_manager) | 桌面系统托盘 |
 | [http](https://pub.dev/packages/http) | 统一 HTTP 客户端 |
-| [bonsoir](https://pub.dev/packages/bonsoir) | mDNS 局域网设备发现 |
 | [sqflite](https://pub.dev/packages/sqflite)（含 ffi 实现） | 本地 SQLite 数据存储 |
 | [flutter_lyric](https://pub.dev/packages/flutter_lyric) · [lyrics_now](https://github.com/NaivG/lyrics_now) | 歌词渲染与多平台歌词源检索 |
 | [color_thief_dart](https://pub.dev/packages/color_thief_dart) | 封面主色提取 |

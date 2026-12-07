@@ -25,8 +25,6 @@ import 'package:mpv_audio_kit/mpv_audio_kit.dart';
 import 'package:mpv_audio_kit_ohos/mpv_audio_kit_ohos.dart';
 import 'package:snownlp/snownlp_flutter.dart';
 
-import 'package:bilimusic/features/update/update_checker.dart';
-import 'package:bilimusic/features/update/ui/update_dialog.dart';
 import 'package:bilimusic/app/shells/app_shell.dart';
 import 'package:bilimusic/features/storage/database_conflict_dialog.dart';
 import 'package:bilimusic/features/onboarding/onboarding_gate.dart';
@@ -215,12 +213,6 @@ Future<void> _bootstrapApp({bool ohos = false}) async {
   final playlistService = container.read(playlistServiceProvider);
   final playlistReady = playlistService.initialize();
 
-  // 一次性把旧 SharedPreferences 列表数据迁入 playlist.db
-  //
-  // 同样刻意不 await：它内部会开库（可能还要先搬库）。放在 runApp 之后，启动顺序
-  // 就是「窗口先出来 → 库打开 → 列表填充」。
-  unawaited(AppDatabase.instance.migrateFromPrefsOnce());
-
   // 后台回填历史/收藏/当前列表中 cid 缺失的 item（不阻塞初始化）
   //
   // 先等 initialize 完成再回填：它内部用 `_dbChecked`，库还没开就会抛
@@ -289,49 +281,9 @@ class MyApp extends ConsumerStatefulWidget {
   ConsumerState<MyApp> createState() => _MyAppState();
 }
 
-class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
+class _MyAppState extends ConsumerState<MyApp> {
   // 全局key用于获取MaterialApp的context（与窗口监听器共用，见 app_navigator_key.dart）
   final GlobalKey<NavigatorState> _navigatorKey = appNavigatorKey;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-
-    // 启动时检查更新
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _checkForUpdates();
-    });
-  }
-
-  Future<void> _checkForUpdates() async {
-    final updateChecker = UpdateChecker();
-    final result = await updateChecker.compareVersions();
-    if (result != null && mounted) {
-      final navigatorContext = _navigatorKey.currentContext;
-      debugPrint(
-        'Update available: ${result.remoteVersion}\nChangelog:\n${result.newEntries.map((entry) => entry.toString()).join('\n')}',
-      );
-      // 这个 context 来自全局 Navigator key，不是 State.context，
-      // 只能用它自己的 mounted 判断（State.mounted 对它是不相关的检查）
-      if (navigatorContext != null && navigatorContext.mounted) {
-        await UpdateAvailableDialog.show(
-          navigatorContext,
-          newVersion: result.remoteVersion,
-          changelog: result.newEntries,
-        );
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {}
 
   ThemeMode _parseAppearance(String mode) {
     switch (mode) {

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:bilimusic/app/app_providers.dart';
+import 'package:bilimusic/app/shells/shell_page_manager.dart';
 import 'package:bilimusic/domain/music.dart';
 import 'package:bilimusic/domain/offline_track.dart';
 import 'package:bilimusic/features/offline/logic/offline_track_music.dart';
@@ -313,10 +314,10 @@ class OfflinePage extends ConsumerWidget {
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        onTap: () => _playTrack(context, ref, track),
+        onTap: () => _openTrackDetail(context, ref, track),
         child: Container(
           constraints: const BoxConstraints(minHeight: 64),
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+          padding: const EdgeInsets.only(right: 20),
           decoration: BoxDecoration(
             border: Border(
               bottom: BorderSide(
@@ -326,23 +327,29 @@ class OfflinePage extends ConsumerWidget {
           ),
           child: Row(
             children: [
-              SizedBox(
-                width: 36,
-                child: isPlaying
-                    ? Icon(
-                        Icons.graphic_eq,
-                        size: 18,
-                        color: colorScheme.primary,
-                      )
-                    : Text(
-                        '${index + 1}',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: colorScheme.onSurfaceVariant,
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _playTrack(context, ref, track),
+                child: Container(
+                  width: 62,
+                  constraints: const BoxConstraints(minHeight: 64),
+                  padding: const EdgeInsets.only(left: 20, right: 6),
+                  alignment: Alignment.centerLeft,
+                  child: isPlaying
+                      ? Icon(
+                          Icons.graphic_eq,
+                          size: 18,
+                          color: colorScheme.primary,
+                        )
+                      : Text(
+                          '${index + 1}',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: colorScheme.onSurfaceVariant,
+                          ),
                         ),
-                      ),
+                ),
               ),
-              const SizedBox(width: 6),
               Expanded(
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
@@ -430,6 +437,24 @@ class OfflinePage extends ConsumerWidget {
       await ref.read(playbackCommandsProvider.notifier).playMusic(music);
     } catch (e) {
       if (context.mounted) _showMessage(context, '播放失败：$e');
+    }
+  }
+
+  Future<void> _openTrackDetail(
+    BuildContext context,
+    WidgetRef ref,
+    OfflineTrack track,
+  ) async {
+    final music = musicFromOfflineTrack(track);
+    try {
+      final current = ref.read(playerCoordinatorProvider).currentMusic;
+      if (current == null || !current.sameTrackAs(music)) {
+        await ref.read(playlistCommandsProvider.notifier).addToPlaylist(music);
+        await ref.read(playbackCommandsProvider.notifier).playMusic(music);
+      }
+      ShellPageManager.instance.goToDetail();
+    } catch (e) {
+      if (context.mounted) _showMessage(context, '打开详情失败：$e');
     }
   }
 

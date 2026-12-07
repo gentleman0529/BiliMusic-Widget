@@ -66,3 +66,8 @@ design-demos/
 
 # for perf benchmark tools(local only)
 perf_compare/
+/desktop-widget/build/
+/releases/
+*.keystore
+*.jks
+/desktop-widget/*.apk*

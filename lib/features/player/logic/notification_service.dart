@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:audio_service/audio_service.dart';
 import 'package:bilimusic/domain/bili_image.dart';
 import 'package:bilimusic/domain/music.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 /// 通知管理服务
 /// 职责：管理音频通知的更新和显示
@@ -10,7 +14,11 @@ import 'package:bilimusic/domain/music.dart';
 /// （耳机键）的方向判定用的就是这个状态，所以这里留了一份"最后上报值"给
 /// 诊断测试页读。
 class NotificationService {
+  static const _widget = MethodChannel('local.gentleman.bilimusic/widget');
   BaseAudioHandler? _audioHandler;
+  String _widgetMode = '列表循环';
+  ({String title, String author, String art, bool playing, String mode})?
+  _lastWidgetState;
 
   /// 最后一次上报给系统的媒体会话状态（null = 还没上报过）。
   PlaybackState? _lastPlaybackState;
@@ -30,6 +38,7 @@ class NotificationService {
   /// 初始化通知服务
   void initialize(BaseAudioHandler audioHandler) {
     _audioHandler = audioHandler;
+    _updateWidget();
   }
 
   /// 更新媒体通知信息
@@ -46,6 +55,7 @@ class NotificationService {
 
     _lastMediaItem = mediaItem;
     _audioHandler?.mediaItem.add(mediaItem);
+    _updateWidget();
   }
 
   /// 更新播放状态
@@ -69,6 +79,7 @@ class NotificationService {
     _lastPlaybackState = state;
     _playbackStatePushCount++;
     _audioHandler?.playbackState.add(state);
+    _updateWidget();
   }
 
   /// 获取媒体控制按钮
@@ -78,7 +89,9 @@ class NotificationService {
     required int playlistLength,
     required bool isPlaying,
     required bool isFavorite,
+    required int widgetPlayMode,
   }) {
+    _widgetMode = ['列表循环', '单曲循环', '随机播放'][widgetPlayMode];
     // 当播放列表为空时返回空列表
     if (!hasPlaylist) {
       return [];
@@ -93,6 +106,12 @@ class NotificationService {
       MediaControl.skipToPrevious,
       if (isPlaying) MediaControl.pause else MediaControl.play,
       MediaControl.skipToNext,
+      MediaControl(
+        androidIcon: 'drawable/ic_favorite_border',
+        label: _widgetMode,
+        action: MediaAction.custom,
+        customAction: const CustomMediaAction(name: 'widget_toggle_play_mode'),
+      ),
       MediaControl(
         androidIcon: isFavorite
             ? 'drawable/ic_favorite'
@@ -120,5 +139,33 @@ class NotificationService {
     _lastPlaybackState = state;
     _playbackStatePushCount++;
     _audioHandler?.playbackState.add(state);
+    _updateWidget();
+  }
+
+  void _updateWidget() {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    final item = _lastMediaItem;
+    final state = (
+      title: item?.title ?? 'BiliMusic',
+      author: item?.artist ?? '点此打开播放器',
+      art: item?.artUri?.toString() ?? '',
+      playing: _lastPlaybackState?.playing ?? false,
+      mode: _widgetMode,
+    );
+    if (state == _lastWidgetState) return;
+    _lastWidgetState = state;
+    unawaited(
+      _widget
+          .invokeMethod<void>('update', {
+            'title': state.title,
+            'author': state.author,
+            'art': state.art,
+            'playing': state.playing,
+            'mode': state.mode,
+          })
+          .catchError((Object error) {
+            if (_lastWidgetState == state) _lastWidgetState = null;
+          }),
+    );
   }
 }

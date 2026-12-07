@@ -48,6 +48,26 @@ class _LucentDescriptor extends AppThemeDescriptor {
       : LucentColors.surfaceDark;
 }
 
+class _CoralDescriptor extends AppThemeDescriptor {
+  @override
+  String get id => CoralTheme.id;
+  @override
+  String get label => '珊瑚红';
+  @override
+  String get subtitle => '暖白 / 暗酒红底色';
+
+  @override
+  ThemeData light() => CoralTheme.build(Brightness.light);
+  @override
+  ThemeData dark() => CoralTheme.build(Brightness.dark);
+  @override
+  Color paletteAccent(Brightness brightness) =>
+      CoralTheme.colors(brightness).primary;
+  @override
+  Color paletteSurface(Brightness brightness) =>
+      CoralTheme.colors(brightness).surface;
+}
+
 class _NocturneDescriptor extends AppThemeDescriptor {
   @override
   String get id => 'nocturne';
@@ -174,6 +194,7 @@ class ThemeRegistry {
 
   static final List<AppThemeDescriptor> all = [
     _LucentDescriptor(),
+    _CoralDescriptor(),
     _NocturneDescriptor(),
     _VerdantDescriptor(),
     _SolarizedDescriptor(),

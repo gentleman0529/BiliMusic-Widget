@@ -105,6 +105,30 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('点左侧序号播放，点右侧歌曲信息打开详情', (tester) async {
+    stubPathProvider();
+    final actions = <String>[];
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            body: PlaylistTrackRow(
+              music: music(1),
+              index: 0,
+              onPlay: () => actions.add('play'),
+              onOpenDetail: () => actions.add('detail'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('01'));
+    expect(actions, ['play']);
+    await tester.tap(find.text('曲目 1'));
+    expect(actions, ['play', 'detail']);
+  });
+
   testWidgets('竖屏 / 横屏 / 方屏都不溢出', (tester) async {
     stubPathProvider();
     final songs = List<Music>.generate(40, music);

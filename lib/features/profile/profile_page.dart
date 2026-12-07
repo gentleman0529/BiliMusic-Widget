@@ -8,17 +8,15 @@ import 'package:bilimusic/core/network/network_config.dart';
 import 'package:bilimusic/core/network/passport_client.dart';
 import 'package:bilimusic/core/storage/cache_manager.dart';
 import 'package:bilimusic/domain/bili_image.dart';
-import 'package:bilimusic/domain/lan_sync_mode.dart';
 import 'package:bilimusic/domain/playlist.dart';
 import 'package:bilimusic/features/auth/logout_session.dart';
 import 'package:bilimusic/features/auth/models/user_info.dart';
 import 'package:bilimusic/features/auth/ui/force_logout_dialog.dart';
 import 'package:bilimusic/features/auth/user_manager.dart';
-import 'package:bilimusic/features/lan_sync/ui/sync_page.dart';
+import 'package:bilimusic/features/offline/offline_providers.dart';
 import 'package:bilimusic/features/playlist/playlist_providers.dart';
 import 'package:bilimusic/features/roam/roam_providers.dart';
 import 'package:bilimusic/features/roam/ui/roam_info_dialog.dart';
-import 'package:bilimusic/features/settings/settings_provider.dart';
 import 'package:bilimusic/shared/motion/bm_pressable.dart';
 import 'package:bilimusic/shared/ui/cards/bm_media_card.dart';
 import 'package:bilimusic/shared/ui/controls/bm_controls.dart';
@@ -37,7 +35,7 @@ import 'package:bilimusic/shared/ui/tokens/bm_typography.dart';
 import 'package:bilimusic/shared/utils/responsive.dart';
 import 'package:bilimusic/shared/widgets/long_press_menu.dart';
 
-/// 我的：用户卡 + 统计 + 创建的歌单 + 音乐库 / 更多入口。
+/// 我的：用户卡、快捷入口、创建的歌单与更多功能。
 ///
 /// 横竖屏共用本页：横屏通栏，歌单网格 3 列；不提供设置入口
 /// （设置走 Dock / rail）。
@@ -74,10 +72,12 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
   @override
   Widget build(BuildContext context) {
     final userManager = ref.watch(userManagerProvider);
-    final settings = ref.watch(settingsProvider);
     final favorites = ref.watch(favoritesProvider);
     final history = ref.watch(playHistoryProvider);
     final playlists = ref.watch(userPlaylistsProvider);
+    final cachedCount = ref.watch(
+      offlineTracksProvider.select((tracks) => tracks.value?.length),
+    );
     final isLoggedIn = userManager.isLoggedIn;
     final userInfo = userManager.userInfo;
 
@@ -113,10 +113,7 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
                   0,
                 ),
                 child: isLoggedIn
-                    ? _buildUserCard(
-                        userInfo: userInfo,
-                        lanSyncMode: settings.lanSyncMode,
-                      )
+                    ? _buildUserCard(userInfo: userInfo)
                     : _buildLoginCard(),
               ),
               Padding(
@@ -129,7 +126,7 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
                 child: _buildStats(
                   favorites: favorites.length,
                   history: history.length,
-                  playlists: playlists.length,
+                  cachedCount: cachedCount,
                 ),
               ),
               BmSectionHeader(
@@ -162,20 +159,7 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
                       ? BmTokens.contentInset - BmTokens.s4
                       : 0,
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _buildLibraryGroup(
-                      favorites: favorites.length,
-                      history: history.length,
-                      playlists: playlists.length,
-                    ),
-                    _buildMoreGroup(
-                      isLoggedIn: isLoggedIn,
-                      lanSyncMode: settings.lanSyncMode,
-                    ),
-                  ],
-                ),
+                child: _buildMoreGroup(isLoggedIn: isLoggedIn),
               ),
               const SizedBox(height: BmTokens.s6),
             ],
@@ -187,19 +171,11 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
 
   // ===== 用户卡 / 统计 =====
 
-  Widget _buildUserCard({
-    required UserInfo? userInfo,
-    required String lanSyncMode,
-  }) {
+  Widget _buildUserCard({required UserInfo? userInfo}) {
     final colors = context.bmColors;
     final type = context.bmType;
     final name = (userInfo?.userName ?? '').trim();
     final level = userInfo?.level ?? 0;
-    final syncText = switch (lanSyncMode) {
-      'private' => '私有同步已开启',
-      'public' => '公共同步已开启',
-      _ => '未开启同步',
-    };
     return BmCard(
       child: BmPressable(
         onTap: _showLogoutDialog,
@@ -224,7 +200,7 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
                     ),
                     const SizedBox(height: BmTokens.s1 / 2),
                     Text(
-                      'Lv$level · 已登录 · $syncText',
+                      'Lv$level · 已登录',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: type.caption.copyWith(color: colors.textSecondary),
@@ -263,22 +239,34 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
   Widget _buildStats({
     required int favorites,
     required int history,
-    required int playlists,
+    required int? cachedCount,
   }) {
+    final navigation = ShellPageManager.instance;
     return BmCard(
-      padding: const EdgeInsets.symmetric(vertical: BmTokens.s4),
       child: Row(
         children: [
           Expanded(
-            child: _StatBlock(value: favorites, label: '收藏'),
+            child: _StatBlock(
+              value: favorites,
+              label: '收藏',
+              onTap: () => navigation.goToPlaylist(playlistId: 'favorites'),
+            ),
           ),
           const _StatDivider(),
           Expanded(
-            child: _StatBlock(value: history, label: '最近'),
+            child: _StatBlock(
+              value: history,
+              label: '最近',
+              onTap: () => navigation.goToPlaylist(playlistId: 'history'),
+            ),
           ),
           const _StatDivider(),
           Expanded(
-            child: _StatBlock(value: playlists, label: '歌单'),
+            child: _StatBlock(
+              value: cachedCount,
+              label: '缓存',
+              onTap: () => navigation.push(ShellPage.offline),
+            ),
           ),
         ],
       ),
@@ -432,56 +420,10 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
     );
   }
 
-  // ===== 音乐库 / 更多 =====
+  // ===== 更多 =====
 
-  Widget _buildLibraryGroup({
-    required int favorites,
-    required int history,
-    required int playlists,
-  }) {
-    return BmSettingsGroup(
-      title: '音乐库',
-      children: [
-        BmSettingsValueRow(
-          title: '播放历史',
-          subtitle: '$history 首',
-          icon: Icons.history_outlined,
-          onTap: () => ShellPageManager.instance.goToPlaylist(
-            playlistId: 'history',
-            songs: ref.read(playHistoryProvider),
-          ),
-        ),
-        BmSettingsValueRow(
-          title: '我的收藏',
-          subtitle: '$favorites 首',
-          icon: Icons.favorite_border_outlined,
-          onTap: () => ShellPageManager.instance.goToPlaylist(
-            playlistId: 'favorites',
-            songs: ref.read(favoritesProvider),
-          ),
-        ),
-        BmSettingsValueRow(
-          title: '我的歌单',
-          subtitle: '$playlists 个歌单',
-          icon: Icons.queue_music_outlined,
-          onTap: _showPlaylists,
-        ),
-        BmSettingsValueRow(
-          title: '离线缓存',
-          subtitle: '查看已下载到本地的音乐',
-          icon: Icons.download_outlined,
-          onTap: () => ShellPageManager.instance.push(ShellPage.offline),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildMoreGroup({
-    required bool isLoggedIn,
-    required String lanSyncMode,
-  }) {
+  Widget _buildMoreGroup({required bool isLoggedIn}) {
     final isRoaming = ref.watch(isRoamingProvider);
-    final mode = LanSyncMode.fromString(lanSyncMode);
     return BmSettingsGroup(
       title: '更多',
       children: [
@@ -505,13 +447,6 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
             onTap: () =>
                 ShellPageManager.instance.push(ShellPage.roamOnboarding),
           ),
-        BmSettingsValueRow(
-          title: '局域网同步',
-          subtitle: '发现设备、配对、查看本机 PIN',
-          icon: Icons.wifi_tethering_outlined,
-          value: modeShortLabel(mode),
-          onTap: openLanSyncPage,
-        ),
         if (isLoggedIn) ...[
           BmSettingsValueRow(
             title: '我的关注',
@@ -684,27 +619,41 @@ class _ProfileAvatar extends StatelessWidget {
 }
 
 class _StatBlock extends StatelessWidget {
-  const _StatBlock({required this.value, required this.label});
+  const _StatBlock({
+    required this.value,
+    required this.label,
+    required this.onTap,
+  });
 
-  final int value;
+  final int? value;
   final String label;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.bmColors;
     final type = context.bmType;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          '$value',
-          style: BmTypography.numeric(
-            type.title.copyWith(color: colors.textPrimary),
-          ),
+    return BmPressable(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: BmTokens.s4),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              value?.toString() ?? '—',
+              style: BmTypography.numeric(
+                type.title.copyWith(color: colors.textPrimary),
+              ),
+            ),
+            const SizedBox(height: BmTokens.s1 / 2),
+            Text(
+              label,
+              style: type.micro.copyWith(color: colors.textSecondary),
+            ),
+          ],
         ),
-        const SizedBox(height: BmTokens.s1 / 2),
-        Text(label, style: type.micro.copyWith(color: colors.textSecondary)),
-      ],
+      ),
     );
   }
 }

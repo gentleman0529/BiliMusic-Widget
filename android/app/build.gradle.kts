@@ -21,7 +21,7 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "github.naivg.bilimusic"
+        applicationId = "local.gentleman.bilimusic"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -30,13 +30,17 @@ android {
         versionName = flutter.versionName
     }
 
-    signingConfigs {
-        create("release") {
-            // Using the keystore from the environment variables
-            storeFile = file("keystore.jks")
-            storePassword = System.getenv("KEYSTORE_PASSWORD")
-            keyAlias = System.getenv("KEY_ALIAS")
-            keyPassword = System.getenv("KEY_PASSWORD")
+    val releaseKeystore = System.getenv("KEYSTORE_FILE")
+    if (!releaseKeystore.isNullOrBlank()) {
+        signingConfigs {
+            create("release") {
+                val keystore = file(releaseKeystore)
+                require(keystore.isFile) { "KEYSTORE_FILE must point to an existing keystore." }
+                storeFile = keystore
+                storePassword = requireNotNull(System.getenv("KEYSTORE_PASSWORD"))
+                keyAlias = requireNotNull(System.getenv("KEY_ALIAS"))
+                keyPassword = requireNotNull(System.getenv("KEY_PASSWORD"))
+            }
         }
     }
 
@@ -47,11 +51,15 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 }
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    implementation("androidx.media:media:1.7.0")
 }

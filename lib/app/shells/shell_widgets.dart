@@ -31,7 +31,6 @@ import 'package:bilimusic/features/fav_sync/ui/fav_import_page.dart';
 import 'package:bilimusic/features/following/ui/following_page.dart';
 import 'package:bilimusic/features/artist/ui/artist_page.dart';
 import 'package:bilimusic/features/roam/ui/roam_onboarding_page.dart';
-import 'package:bilimusic/features/lan_sync/ui/sync_page.dart';
 import 'package:bilimusic/features/taste/ui/taste_profile_page.dart';
 
 /// 竖屏与横屏两个壳共享的页面渲染逻辑。
@@ -101,8 +100,6 @@ Widget buildShellPageContent({
       return LoginPage();
     case ShellPage.roamOnboarding:
       return const RoamOnboardingPage();
-    case ShellPage.lanSync:
-      return const LanSyncPage();
     case ShellPage.tasteProfile:
       return const TasteProfilePage();
     case ShellPage.titleFilterRules:

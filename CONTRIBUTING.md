@@ -195,7 +195,7 @@ UI / Riverpod Provider → PlayerCoordinator → DualAudioService → ApiService
 | --- | --- | --- |
 | UI | `lib/features/*/ui/`、`lib/shared/widgets/`、`lib/app/shells/` | 页面与组件，**不写业务逻辑** |
 | 状态 | `lib/features/<feature>/*_providers.dart` | Riverpod 3.x 的 `Notifier` / `NotifierProvider` |
-| 编排 | `lib/features/*/logic/`、`services/` | 播放编排、漫游、局域网同步、登录等流程 |
+| 编排 | `lib/features/*/logic/`、`services/` | 播放编排、漫游、登录等流程 |
 | 领域模型 | `lib/domain/` | 纯共享数据模型（无 UI、无服务依赖） |
 | 基础设施 | `lib/core/` | 网络与存储，**必须纯 Dart** |
 | 视觉系统 | `lib/shared/theme/` | Palette、Token、主题注册与切换 |
@@ -249,7 +249,7 @@ UI / Riverpod Provider → PlayerCoordinator → DualAudioService → ApiService
 | `lib/core/network/` | 先跑 `flutter test test/network/`。写纯 Dart 测试，**注入固定时钟与内存 loader / saver**，不要依赖真实网络 |
 | `lib/core/storage/` 的落点与搬迁 | 补 `test/storage/`，覆盖并发开库、搬迁失败回退这类不变量 |
 | 新增纯逻辑（解析、排序、编解码、状态归并、设置序列化） | 就地补单元测试 |
-| 播放编排 / 离线缓存 / 局域网同步 | 补 `test/player/`、`test/offline/`、`test/sync/` 下的对应用例 |
+| 播放编排 / 离线缓存 | 补 `test/player/`、`test/offline/` 下的对应用例 |
 | `vela/` 手表端 | 断言写进 `vela/scripts/verify.mjs`（`npm run verify`） |
 
 **写法要求**：

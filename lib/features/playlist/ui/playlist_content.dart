@@ -1,3 +1,4 @@
+import 'package:bilimusic/features/player/playback_providers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -20,7 +21,7 @@ class PlaylistContent extends ConsumerWidget {
     required this.onSongTap,
     required this.onToggleLike,
     required this.onPlayAll,
-    required this.onShufflePlay,
+    required this.onTogglePlayMode,
     required this.onAddToPlaylist,
     required this.onExportEntries,
     required this.onImportEntries,
@@ -41,7 +42,7 @@ class PlaylistContent extends ConsumerWidget {
   final Function(Music) onSongTap;
   final VoidCallback onToggleLike;
   final VoidCallback onPlayAll;
-  final VoidCallback onShufflePlay;
+  final VoidCallback onTogglePlayMode;
   final VoidCallback onAddToPlaylist;
   final VoidCallback onExportEntries;
   final VoidCallback onImportEntries;
@@ -70,11 +71,12 @@ class PlaylistContent extends ConsumerWidget {
           sliver: SliverToBoxAdapter(
             child: PlaylistHero(
               playlist: playlist,
+              playMode: ref.watch(playModeProvider),
               songs: songs,
               isLandscape: isLandscape,
               isLiked: isLiked,
               onPlayAll: onPlayAll,
-              onShufflePlay: onShufflePlay,
+              onTogglePlayMode: onTogglePlayMode,
               onToggleLike: onToggleLike,
               onAddToPlaylist: onAddToPlaylist,
               onExportEntries: onExportEntries,
@@ -87,6 +89,7 @@ class PlaylistContent extends ConsumerWidget {
         const SliverToBoxAdapter(child: SizedBox(height: BmTokens.s4)),
         // 曲目数据已在内存里给全，曲目表按滚动视口懒构建，不截断行数。
         PlaylistSongList(
+          playlistId: playlistId,
           songs: songs,
           currentPlayingMusic: ref.watch(currentMusicProvider),
           onSongTap: onSongTap,

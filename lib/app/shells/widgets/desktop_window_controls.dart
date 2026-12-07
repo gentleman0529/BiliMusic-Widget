@@ -86,7 +86,6 @@ class DesktopNavBar extends ConsumerWidget {
 
   static const List<_NavItem> _items = <_NavItem>[
     _NavItem(Icons.home_outlined, Icons.home, '首页', 0),
-    _NavItem(Icons.explore_outlined, Icons.explore, '发现', 1),
     _NavItem(Icons.person_outlined, Icons.person, '我的', 2),
     _NavItem(Icons.settings_outlined, Icons.settings, '设置', 3),
   ];

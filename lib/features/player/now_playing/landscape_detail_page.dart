@@ -10,8 +10,7 @@ import 'package:bilimusic/core/storage/cache_manager.dart';
 import 'package:bilimusic/features/player/playback_providers.dart';
 import 'package:bilimusic/features/settings/settings_provider.dart';
 import 'package:bilimusic/features/player/widgets/sleep_timer_sheet.dart';
-import 'package:bilimusic/features/lan_sync/lan_sync_providers.dart';
-import 'package:bilimusic/features/lan_sync/ui/sync_panel.dart';
+import 'package:bilimusic/features/player/now_playing/song_comments_panel.dart';
 import 'package:bilimusic/shared/utils/dialog_helpers.dart';
 import 'package:bilimusic/shared/utils/responsive.dart';
 import 'package:bilimusic/shared/utils/share_helpers.dart';
@@ -215,10 +214,7 @@ class LandscapeDetailPage extends ConsumerWidget {
             label: '打开原网页',
             onTap: () => openOriginalPage(music),
           ),
-        syncPanelSheetAction(
-          context,
-          onlinePeers: ref.read(connectedPeersProvider).length,
-        ),
+        songCommentsAction(context, music),
         SheetAction(
           icon: Icons.timer_outlined,
           // 实时文案：倒计时进行中随剩余时间刷新。
