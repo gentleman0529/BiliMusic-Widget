@@ -1,0 +1,41 @@
+name: BiliMusic Android resume preview
+on:
+  push:
+    branches: [preview/resume-android]
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GIT_LFS_SKIP_SMUDGE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.5
+          channel: stable
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter test --no-pub test/player/playback_restore_test.dart test/playlist/playlist_resume_test.dart
+      - run: flutter build apk --no-pub --release --split-per-abi
+      - name: Verify APKs
+        run: |
+          set -euo pipefail
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          for apk in build/app/outputs/flutter-apk/*-release.apk; do
+            "$tools/apksigner" verify "$apk"
+            "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/manifest"
+            grep -F "package: name='local.gentleman.bilimusic.resume'" "$RUNNER_TEMP/manifest"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BiliMusic-resume
+          path: build/app/outputs/flutter-apk/*-release.apk
+          if-no-files-found: error
