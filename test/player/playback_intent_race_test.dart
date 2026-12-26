@@ -55,7 +55,10 @@ class _FakeDualAudioService extends DualAudioService {
   void beginPlayRequest() {}
 
   @override
-  Future<void> playActive(String url) async {
+  Future<void> playActive(
+    String url, {
+    Duration startAt = Duration.zero,
+  }) async {
     played.add(url);
   }
 

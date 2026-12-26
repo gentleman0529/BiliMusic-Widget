@@ -8,6 +8,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:bilimusic/core/storage/database.dart';
 import 'package:bilimusic/domain/play_mode.dart';
 
+import 'playback_bookmarks.dart';
 import 'shuffle_session.dart';
 
 import 'package:bilimusic/domain/music.dart';
@@ -30,6 +31,7 @@ import 'package:bilimusic/domain/playlist_tag.dart';
 class PlaylistService {
   static const int _maxHistorySize = 150; // 改为150条方便音乐画像构建
 
+  final bookmarks = PlaybackBookmarks();
   final ValueNotifier<List<Music>> _currentPlaylist = ValueNotifier([]);
   final ValueNotifier<int?> _currentIndex = ValueNotifier(null);
   final ValueNotifier<List<Music>> _playHistory = ValueNotifier([]);
@@ -82,6 +84,13 @@ class PlaylistService {
     await _loadFavorites();
     await _loadUserPlaylists();
     await _loadCustomTags();
+    await bookmarks.load(
+      _dbChecked,
+      _currentPlaylist.value,
+      _playHistory.value,
+    );
+    final index = bookmarks.current?.findIn(_currentPlaylist.value);
+    _currentIndex.value = index != null && index >= 0 ? index : null;
   }
 
   // ==================== cid backfill ====================
@@ -597,16 +606,22 @@ class PlaylistService {
       }
     }
 
-    await _dbChecked.delete(
-      'current_track',
-      where: 'music_id = ? AND cid = ?',
-      whereArgs: [removed.id, removed.cid],
-    );
+    await _dbChecked.transaction((txn) async {
+      await txn.delete(
+        'current_track',
+        where: 'music_id = ? AND cid = ?',
+        whereArgs: [removed.id, removed.cid],
+      );
+      if (removeIdx == currentIdx) await bookmarks.clearQueue(txn);
+    });
     await _loadCurrentPlaylist();
   }
 
   Future<void> clearPlaylist() async {
-    await _dbChecked.delete('current_track');
+    await _dbChecked.transaction((txn) async {
+      await txn.delete('current_track');
+      await bookmarks.clearQueue(txn);
+    });
     resetShuffle();
     _currentPlaylist.value = [];
     _currentIndex.value = null;
@@ -641,11 +656,22 @@ class PlaylistService {
     await _rewriteCurrentPlaylistInOrder(moved);
   }
 
-  Future<void> _rewriteCurrentPlaylistInOrder(List<Music> musics) async {
+  /// 从歌单接管播放时，一次事务替换旧队列和旧断点，避免中途留下空队列。
+  Future<void> replaceQueue(List<Music> musics) => _serializeAdd(
+    () => _rewriteCurrentPlaylistInOrder(musics, replace: true),
+  );
+
+  Future<void> _rewriteCurrentPlaylistInOrder(
+    List<Music> musics, {
+    bool replace = false,
+  }) async {
     final unique = <Music>[];
     for (final music in musics) {
-      if (!unique.any((m) => m.sameTrackAs(music))) {
+      final index = _findQueueIndex(unique, music);
+      if (index < 0) {
         unique.add(music);
+      } else if (unique[index].cid.isEmpty && music.cid.isNotEmpty) {
+        unique[index] = music;
       }
     }
     if (unique.isEmpty) {
@@ -655,6 +681,7 @@ class PlaylistService {
     final db = _dbChecked;
     await db.transaction((txn) async {
       await txn.delete('current_track');
+      if (replace) await bookmarks.clearQueue(txn);
       for (final m in unique) {
         await txn.insert('current_track', {
           'music_id': m.id,
@@ -663,6 +690,10 @@ class PlaylistService {
         });
       }
     });
+    if (replace) {
+      _currentIndex.value = null;
+      resetShuffle();
+    }
     await _loadCurrentPlaylist();
   }
 
@@ -937,6 +968,7 @@ class PlaylistService {
         where: 'playlist_id = ?',
         whereArgs: [playlistId],
       );
+      await bookmarks.deletePlaylist(txn, playlistId);
       await txn.delete(
         'playlist',
         where: 'id = ? AND is_default = 0',

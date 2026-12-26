@@ -10,6 +10,7 @@ import 'package:bilimusic/features/player/logic/audio_effects_service.dart';
 import 'package:bilimusic/features/player/logic/crossfade_auto.dart';
 import 'package:bilimusic/features/player/logic/dual_audio_service.dart';
 import 'package:bilimusic/features/playlist/playlist_service.dart';
+import 'package:bilimusic/features/playlist/playback_bookmarks.dart';
 import 'package:bilimusic/features/player/logic/notification_service.dart';
 import 'package:bilimusic/core/network/api_service.dart';
 import 'package:bilimusic/features/roam/roaming_service.dart';
@@ -42,6 +43,11 @@ class PlayerCoordinator {
   final NotificationService _notificationService;
   final ApiService _apiService;
   final RoamingService _roamingService;
+
+  // 只跟随已经装载的曲目，不能把慢一步的旧进度写到新选中的曲目上。
+  Music? _bookmarkedTrack;
+  String? _sourcePlaylistId;
+  Duration _savedPosition = Duration.zero;
 
   final Random _random = Random();
   bool _isHandlingCompletion = false;
@@ -123,8 +129,22 @@ class PlayerCoordinator {
   /// 初始化协调器
   Future<void> initialize() async {
     await _playlistService.initialize();
-    await _settingsManager.init();
     _audioService.initialize();
+    final saved = _playlistService.bookmarks.current;
+    final track = currentMusic;
+    if (_playIntentEpoch == 0 && saved != null && track != null) {
+      _audioService.setPlayMode(saved.mode);
+      _bookmarkedTrack = track;
+      _sourcePlaylistId = saved.playlistId;
+      _savedPosition = saved.position;
+      _audioService.restorePaused(
+        saved.position,
+        track.duration ?? Duration.zero,
+      );
+      _notificationService.updateMediaInfo(track);
+      _updateNotificationControls();
+    }
+    await _settingsManager.init();
     // 音频效果链路的启动恢复：读盘（幂等）→ 首次整包下发。从这一笔起
     // typed bundle 接管两个播放器的 mpv af 链（首笔写入即使全默认也会
     // 覆盖 mpv.conf 可能残留的 af，包内 _afChainWritten 语义）。
@@ -225,14 +245,114 @@ class PlayerCoordinator {
     await _audioService.setAudioEffects(effects);
   }
 
-  /// 播放音乐
+  /// 在切歌成功、暂停、退后台时立即落盘；正常播放由位置回调限频。
+  Future<void> _recordTrack(Music track, Duration position) {
+    _bookmarkedTrack = track;
+    _savedPosition = position;
+    return _playlistService.bookmarks.save(
+      PlaybackBookmark(
+        id: track.id,
+        cid: track.cid,
+        position: position,
+        mode: playMode.value,
+        playlistId: _sourcePlaylistId,
+      ),
+    );
+  }
+
+  Future<void> savePlaybackPosition({Duration? position}) async {
+    final track = currentMusic;
+    if (_hasPendingPlayIntent ||
+        track == null ||
+        _bookmarkedTrack?.sameTrackAs(track) != true) {
+      return;
+    }
+    final offset =
+        position ??
+        (_audioService.hasActiveSource
+            ? _audioService.currentPosition
+            : _savedPosition);
+    if (offset.isNegative) return;
+    await _recordTrack(track, offset);
+  }
+
+  /// 用户切到其他歌单或漫游时，不等下一个周期就保存离开的歌单。
+  void _saveBeforeLeaving(String? nextPlaylistId) {
+    if (_sourcePlaylistId != null && _sourcePlaylistId != nextPlaylistId) {
+      unawaited(savePlaybackPosition());
+    }
+  }
+
+  /// 歌单的播放全部和续播共享同一条换队列路径。定位按曲目标识，
+  /// 不能直接用页面下标（队列会去重，歌单也可能被重新排序）。
+  Future<void> playPlaylist(
+    List<Music> songs, {
+    String? playlistId,
+    PlaybackBookmark? resumeFrom,
+  }) async {
+    if (songs.isEmpty) return;
+    final target = resumeFrom?.findIn(songs);
+    if (target != null && target < 0) return;
+    final queue = playlist.value;
+    final sameQueue =
+        songs.length == queue.length &&
+        Iterable<int>.generate(songs.length)
+            .every((i) => songs[i].sameTrackAs(queue[i]));
+    if (target != null &&
+        sameQueue &&
+        !isRoaming &&
+        _sourcePlaylistId == playlistId &&
+        currentIndex == target) {
+      if (!isPlaying) await resume();
+      return;
+    }
+    _saveBeforeLeaving(playlistId);
+    stopRoam();
+    final intent = _beginPlayIntent();
+    _debounceTimer?.cancel();
+    _stopCountdown();
+    _clearPreloadState();
+    try {
+      await _audioService.stop();
+      if (!_isCurrentIntent(intent)) return;
+      if (!sameQueue) {
+        await _playlistService.replaceQueue(songs);
+        if (!_isCurrentIntent(intent)) return;
+      }
+      if (resumeFrom != null) setPlayMode(resumeFrom.mode);
+      final shuffle = playMode.value == PlayMode.shuffle;
+      _playlistService.resetShuffle(start: shuffle);
+      final index =
+          resumeFrom?.findIn(playlist.value) ??
+          (shuffle ? _playlistService.firstShuffleIndex() : 0);
+      if (index == null || index < 0 || index >= playlistLength) return;
+      _sourcePlaylistId = playlistId;
+      _playlistService.setCurrentIndex(index);
+      await _playCurrentTrack(
+        existingIntent: intent,
+        startAt: resumeFrom?.position ?? Duration.zero,
+      );
+    } finally {
+      if (_pendingPlayIntent == intent) _pendingPlayIntent = null;
+    }
+  }
+
+  Future<void> playMusic(Music music) =>
+      playFromPlaylist(music, playlistId: null);
+
+  /// 从指定歌单选中单曲。临时列表、搜索播放没有来源歌单。
   ///
   /// 唯一性流程：
   /// 1. 若 cid 缺失，调 [_apiService.ensureCid] 补齐（同时刷新元信息）。
   /// 2. 在当前播放列表里按 (bvid, cid) 查重：
   ///    - 命中 → 直接选中已有项播放。
   ///    - 未命中 → 先 addToPlaylist，再选中新增项播放。
-  Future<void> playMusic(Music music) async {
+  Future<void> playFromPlaylist(
+    Music music, {
+    required String? playlistId,
+  }) async {
+    _saveBeforeLeaving(playlistId);
+    if (playlistId != null) stopRoam();
     final intent = _beginPlayIntent();
     _debounceTimer?.cancel();
     try {
@@ -266,6 +386,7 @@ class PlayerCoordinator {
         if (idx == -1) return;
       }
 
+      _sourcePlaylistId = playlistId;
       _playlistService.setCurrentIndex(idx);
       await _playCurrentTrack(existingIntent: intent);
     } catch (e) {
@@ -345,7 +466,10 @@ class PlayerCoordinator {
   bool get _standbyReady => _hasValidPreload && _audioService.isStandbyReady;
 
   /// 播放当前曲目
-  Future<void> _playCurrentTrack({int? existingIntent}) async {
+  Future<void> _playCurrentTrack({
+    int? existingIntent,
+    Duration startAt = Duration.zero,
+  }) async {
     final intent = existingIntent ?? _beginPlayIntent();
     if (!_isCurrentIntent(intent)) return;
     // 明确的切歌动作优先于还在防抖窗口里的「下一首」。
@@ -402,7 +526,7 @@ class PlayerCoordinator {
       }
 
       // 使用DualAudioService播放
-      await _audioService.playActive(audio.path);
+      await _audioService.playActive(audio.path, startAt: startAt);
       if (!_isCurrentIntent(intent)) {
         debugPrint('[PlayerCoordinator] 播放请求已被新切歌取代 ${detailedMusic.title}');
         return;
@@ -414,7 +538,8 @@ class PlayerCoordinator {
       // 实时音质：记录实际命中的流音质（回退后可能与请求的不同）
       _audioService.setActualQuality(audio.qualityId);
 
-      // 添加到播放历史
+      await _recordTrack(detailedMusic, startAt);
+      if (!_isCurrentIntent(intent)) return;
       await _playlistService.addToPlayHistory(detailedMusic);
 
       // 更新通知控制按钮
@@ -426,6 +551,10 @@ class PlayerCoordinator {
       }
       debugPrint('[PlayerCoordinator] Error playing current track: $e');
       await _audioService.stop();
+      if (_isCurrentIntent(intent) &&
+          currentMusic?.sameTrackAs(music) == true) {
+        _audioService.restorePaused(startAt, music.duration ?? Duration.zero);
+      }
     } finally {
       if (_pendingPlayIntent == intent) {
         _pendingPlayIntent = null;
@@ -435,7 +564,21 @@ class PlayerCoordinator {
 
   /// 暂停播放
   Future<void> pause() async {
-    await _audioService.pause();
+    final track = currentMusic;
+    if (_hasPendingPlayIntent &&
+        !_audioService.hasActiveSource &&
+        track != null) {
+      // 冷启动取流中收到暂停（例如耳机拔出），不能让迟到的流重新出声。
+      final offset = _audioService.currentPosition;
+      _cancelPendingPlayIntent();
+      final epoch = _playIntentEpoch;
+      await _audioService.stop();
+      if (!_isCurrentIntent(epoch)) return;
+      _audioService.restorePaused(offset, track.duration ?? Duration.zero);
+    } else {
+      await _audioService.pause();
+    }
+    await savePlaybackPosition();
     _updateNotificationControls();
   }
 
@@ -443,6 +586,23 @@ class PlayerCoordinator {
   Future<void> resume() async {
     // 手动恢复播放视为用户接管，清除定时关闭的「播完暂停」等待。
     pauseAfterCurrentTrack.value = false;
+    final track = currentMusic;
+    if (track == null || _hasPendingPlayIntent) return;
+    // 恢复出来的是 UI 快照，不能对空载 mpv 直接调用 play()。
+    if (playerState.value is PlayerCompleted) {
+      await _playCurrentTrack();
+      return;
+    }
+    if (!_audioService.hasActiveSource || playerState.value is PlayerIdle) {
+      var startAt = Duration.zero;
+      if (playerState.value is PlayerPaused) {
+        startAt = _audioService.currentPosition;
+      } else if (_bookmarkedTrack?.sameTrackAs(track) == true) {
+        startAt = _savedPosition;
+      }
+      await _playCurrentTrack(startAt: startAt);
+      return;
+    }
     await _audioService.resume();
     _updateNotificationControls();
   }
@@ -460,16 +620,28 @@ class PlayerCoordinator {
 
   /// 停止播放
   Future<void> stop() async {
+    final save = savePlaybackPosition();
     _cancelPendingPlayIntent();
     _debounceTimer?.cancel();
     await _audioService.stop();
     _notificationService.stop();
     _clearPreloadState();
+    await save;
   }
 
   /// 跳转到指定位置
   Future<void> seek(Duration position) async {
-    await _audioService.seek(position);
+    final track = currentMusic;
+    if (track == null || _hasPendingPlayIntent) return;
+    if (!_audioService.hasActiveSource) {
+      _audioService.restorePaused(position, track.duration ?? Duration.zero);
+      _updateNotificationControls();
+    } else {
+      await _audioService.seek(position);
+    }
+    if (currentMusic?.sameTrackAs(track) == true) {
+      await savePlaybackPosition(position: position);
+    }
   }
 
   /// 切换播放模式。
@@ -604,6 +776,8 @@ class PlayerCoordinator {
   Future<void> removeFromPlaylist(Music music) async {
     final current = _playlistService.currentMusic;
     final removingCurrent = current != null && _sameTrack(current, music);
+    final pausedSnapshot =
+        playerState.value is PlayerPaused && !_audioService.hasActiveSource;
 
     // 先同步摘掉内存队列：Dismissible 的 onDismissed 返回后，父级必须在
     // 同一帧把该行移出控件树，不能等停播 / 切歌的异步流程。
@@ -625,8 +799,18 @@ class PlayerCoordinator {
     }
     await removal;
 
-    if (_playlistService.currentMusic == null) {
+    final next = _playlistService.currentMusic;
+    if (next == null) {
       await stop();
+    } else if (pausedSnapshot) {
+      // 冷启动后删除底栏这首，只更新暂停预览，不能意外出声。
+      _audioService.restorePaused(
+        Duration.zero,
+        next.duration ?? Duration.zero,
+      );
+      _notificationService.updateMediaInfo(next);
+      _updateNotificationControls();
+      await _recordTrack(next, Duration.zero);
     } else {
       await _playCurrentTrack();
     }
@@ -634,10 +818,13 @@ class PlayerCoordinator {
 
   /// 清空播放列表（带停播放器副作用；纯数据操作由 UI 经 playlistCommands 直连 Service）
   Future<void> clearPlaylist() async {
+    _saveBeforeLeaving(null);
+    _bookmarkedTrack = null;
+    _sourcePlaylistId = null;
+    _savedPosition = Duration.zero;
     _cancelPendingPlayIntent();
     _debounceTimer?.cancel();
-    await _playlistService.clearPlaylist();
-    await _audioService.stop();
+    await Future.wait([_audioService.stop(), _playlistService.clearPlaylist()]);
     _clearPreloadState();
   }
 
@@ -785,6 +972,7 @@ class PlayerCoordinator {
       final currentMusic = _playlistService.currentMusic;
       if (currentMusic != null) {
         _notificationService.updateMediaInfo(currentMusic);
+        await _recordTrack(currentMusic, _audioService.currentPosition);
         await _playlistService.addToPlayHistory(currentMusic);
       }
 
@@ -996,6 +1184,7 @@ class PlayerCoordinator {
         final currentMusic = _playlistService.currentMusic;
         if (currentMusic != null) {
           _notificationService.updateMediaInfo(currentMusic);
+          await _recordTrack(currentMusic, _audioService.currentPosition);
           await _playlistService.addToPlayHistory(currentMusic);
         }
       } else {
@@ -1019,17 +1208,14 @@ class PlayerCoordinator {
   /// 后续按 [_checkRoamRefill] 懒加载相关歌曲。
   ///
   /// 行为：
-  /// - 清空当前播放列表（接受丢失当前进度，符合 网易云/Spotify RF 的 UX）
+  /// - 保留原歌单断点并清空当前播放列表
   /// - 加载歌单所有歌曲（系统 favorites / 用户自建歌单）
   /// - 从 currentIndex = 0 开始播放
   /// - 创建 [_RoamSession] 激活懒加载，并把播放模式固定为顺序播放
   ///
   /// 空歌单保护：歌单为空时直接 return，不创建 session、不抛错。
   Future<void> startRoam(String playlistId, RoamStyle style) async {
-    // 先停掉当前播放（防 crossfade 残留状态污染新队列）
-    _cancelPendingPlayIntent();
-    await _audioService.stop();
-    _clearPreloadState();
+    // 先保存离开的歌单，再清队列，避免漫游覆盖歌单断点。
     await clearPlaylist();
 
     // 加载种子歌曲
@@ -1071,10 +1257,7 @@ class PlayerCoordinator {
     required RoamStyle style,
     required List<Music> seeds,
   }) async {
-    // 先停掉当前播放（防 crossfade 残留状态污染新队列）
-    _cancelPendingPlayIntent();
-    await _audioService.stop();
-    _clearPreloadState();
+    // 先保存离开的歌单，再清队列，避免漫游覆盖歌单断点。
     await clearPlaylist();
 
     if (songs.isEmpty) {
@@ -1196,6 +1379,10 @@ class PlayerCoordinator {
 
   /// 播放位置变化处理
   void _onPositionChanged(Duration position) {
+    if (isPlaying &&
+        (position - _savedPosition).abs() >= const Duration(seconds: 5)) {
+      unawaited(savePlaybackPosition(position: position));
+    }
     _updateNotificationControls();
     // 检查预加载触发
     _checkPreloadTrigger();
@@ -1207,6 +1394,7 @@ class PlayerCoordinator {
       start: _audioService.playMode.value == PlayMode.shuffle,
     );
     _modeRevision++;
+    unawaited(savePlaybackPosition());
     _finishTrackBeforeTransition = true;
     _clearPreloadState();
     _updateNotificationControls();

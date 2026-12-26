@@ -1,9 +1,7 @@
-import 'package:bilimusic/domain/play_mode.dart';
-
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:bilimusic/domain/music.dart';
+import 'package:bilimusic/domain/play_mode.dart';
 import 'package:bilimusic/domain/playlist.dart';
 import 'package:bilimusic/app/app_providers.dart';
 import 'package:bilimusic/shared/utils/responsive.dart';
@@ -150,30 +148,25 @@ class _PlaylistPageState extends ConsumerState<PlaylistPage> {
     return true;
   }
 
-  /// 播放全部
-  Future<void> _playAll() async {
-    if (_songs.isEmpty) return;
-
-    final songs = List<Music>.of(_songs);
-    final coordinator = ref.read(playerCoordinatorProvider);
-    coordinator.stopRoam();
-    final shuffle = ref.read(playModeProvider) == PlayMode.shuffle;
-
-    final playlist = ref.read(playlistCommandsProvider.notifier);
-    final service = ref.read(playlistServiceProvider);
-    await coordinator.clearPlaylist();
-    await playlist.addAllToPlaylist(songs);
-    final firstIndex = shuffle ? service.firstShuffleIndex() : 0;
-    if (firstIndex != null && service.playlistLength > firstIndex) {
-      await coordinator.playMusic(service.currentPlaylist.value[firstIndex]);
-    }
+  /// 播放历史和临时队列没有独立的歌单断点。
+  String? get _sourceId {
+    final id = widget.playlistId;
+    if (id == null || id == 'history' || id == 'queue') return null;
+    return id;
   }
+
+  Future<void> _playAll() => ref
+      .read(playerCoordinatorProvider)
+      .playPlaylist(_songs, playlistId: _sourceId);
 
   void _togglePlayMode() {
     final coordinator = ref.read(playerCoordinatorProvider);
     coordinator.stopRoam();
-    coordinator.setPlayMode(ref.read(playModeProvider) == PlayMode.shuffle
-        ? PlayMode.sequential : PlayMode.shuffle);
+    coordinator.setPlayMode(
+      ref.read(playModeProvider) == PlayMode.shuffle
+          ? PlayMode.sequential
+          : PlayMode.shuffle,
+    );
   }
 
   /// 将当前歌单的全部歌曲去重后追加到播放列表末尾
@@ -403,8 +396,8 @@ class _PlaylistPageState extends ConsumerState<PlaylistPage> {
 
   /// 播放歌曲
   Future<void> _playSong(Music music) async {
-    await ref.read(playlistCommandsProvider.notifier).addToPlaylist(music);
-    await ref.read(playbackCommandsProvider.notifier).playMusic(music);
+    final coordinator = ref.read(playerCoordinatorProvider);
+    await coordinator.playFromPlaylist(music, playlistId: _sourceId);
   }
 
   /// 从歌单移除单首歌曲

@@ -38,6 +38,11 @@ class NotificationService {
   /// 初始化通知服务
   void initialize(BaseAudioHandler audioHandler) {
     _audioHandler = audioHandler;
+    // 队列与系统媒体服务并行初始化，补发可能先到的恢复状态。
+    final item = _lastMediaItem;
+    final state = _lastPlaybackState;
+    if (item != null) audioHandler.mediaItem.add(item);
+    if (state != null) audioHandler.playbackState.add(state);
     _updateWidget();
   }
 

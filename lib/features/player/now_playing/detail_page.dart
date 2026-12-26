@@ -128,7 +128,9 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     final ps = ref.read(playerStateProvider);
     if (ps is PlayerPlaying) {
       commands.pause();
-    } else if (ps is PlayerPaused || ps is PlayerCompleted) {
+    } else if (ps is PlayerPaused ||
+        ps is PlayerCompleted ||
+        ps is PlayerIdle) {
       commands.resume();
     }
   }

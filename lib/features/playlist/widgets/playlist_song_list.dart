@@ -1,13 +1,12 @@
-import 'package:bilimusic/domain/playlist.dart';
-import 'package:bilimusic/app/shells/shell_page_manager.dart';
-import 'package:bilimusic/features/player/playback_providers.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:bilimusic/app/app_providers.dart';
+import 'package:bilimusic/app/shells/shell_page_manager.dart';
 import 'package:bilimusic/domain/music.dart';
+import 'package:bilimusic/domain/playlist.dart';
 import 'package:bilimusic/features/offline/logic/offline_cache_index.dart';
 import 'package:bilimusic/features/offline/offline_providers.dart';
 import 'package:bilimusic/features/playlist/playlist_providers.dart';
@@ -36,6 +35,8 @@ import 'package:bilimusic/shared/widgets/music_menu_button.dart';
 class PlaylistSongList extends ConsumerStatefulWidget {
   final List<Music> songs;
   final Music? currentPlayingMusic;
+  final int bookmarkIndex;
+  final Future<void> Function()? onResume;
   final Function(Music) onSongTap;
   final Function(int, int)? onReorder;
   final Function(Music)? onRemove;
@@ -61,6 +62,8 @@ class PlaylistSongList extends ConsumerStatefulWidget {
     super.key,
     required this.songs,
     this.currentPlayingMusic,
+    this.bookmarkIndex = -1,
+    this.onResume,
     required this.onSongTap,
     this.onReorder,
     this.onRemove,
@@ -224,9 +227,11 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
           }
         }
       } else {
-        final before = (await service.loadPlaylistSongs(resolvedTargetId)).length;
+        final before = (await service.loadPlaylistSongs(resolvedTargetId))
+            .length;
         await service.addSongsToPlaylist(resolvedTargetId, songs);
-        final after = (await service.loadPlaylistSongs(resolvedTargetId)).length;
+        final after = (await service.loadPlaylistSongs(resolvedTargetId))
+            .length;
         addedCount = after - before;
       }
 
@@ -310,11 +315,24 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
     return service.createPlaylist(name: name);
   }
 
-  Future<void> _openTrackDetail(Music music) async {
-    final current = ref.read(playerCoordinatorProvider).currentMusic;
-    if (current == null || !current.sameTrackAs(music)) {
-      await ref.read(playlistCommandsProvider.notifier).addToPlaylist(music);
-      await ref.read(playbackCommandsProvider.notifier).playMusic(music);
+  Future<void> _playRow(int index) async {
+    final resume = widget.onResume;
+    if (index == widget.bookmarkIndex && resume != null) {
+      await resume();
+    } else {
+      await widget.onSongTap(widget.songs[index]);
+    }
+  }
+
+  Future<void> _openTrackDetail(int index) async {
+    final current = ref.read(currentMusicProvider);
+    final resume =
+        index == widget.bookmarkIndex && widget.currentPlayingMusic == null;
+    if (resume ||
+        current == null ||
+        !current.sameTrackAs(widget.songs[index])) {
+      await _playRow(index);
+      if (!mounted) return;
     }
     ShellPageManager.instance.goToDetail();
   }
@@ -716,7 +734,8 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
     int count,
     OfflineCacheIndex? cacheIndex,
   ) {
-    return SliverList(
+    return SliverFixedExtentList(
+      itemExtent: _metrics.height,
       delegate: SliverChildBuilderDelegate((context, index) {
         return _buildTrackRow(
           context,
@@ -777,13 +796,14 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
       music: music,
       index: index,
       isPlaying: _isCurrentPlaying(music),
+      bookmarked: widget.bookmarkIndex == index,
       isLandscape: widget.isLandscape,
       selectionMode: _selectionMode,
       selected: _selectedKeys.contains(music.key),
       cached: cacheIndex?.contains(music) ?? false,
       showDivider: showDivider,
-      onPlay: () => widget.onSongTap(music),
-      onOpenDetail: () => _openTrackDetail(music),
+      onPlay: () => _playRow(index),
+      onOpenDetail: () => _openTrackDetail(index),
       onSelectionToggle: () => _toggleSelection(music),
       onRemoveFromPlaylist: widget.isEditable && widget.onRemove != null
           ? () => widget.onRemove?.call(music)
@@ -794,11 +814,7 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
   bool _isCurrentPlaying(Music music) {
     final current = widget.currentPlayingMusic;
     if (current == null) return false;
-    return music.id == current.id &&
-        (music.pages.isEmpty && current.pages.isEmpty ||
-            music.pages.isNotEmpty &&
-                current.pages.isNotEmpty &&
-                music.pages[0].cid == current.pages[0].cid);
+    return music.sameTrackAs(current);
   }
 }
 
@@ -861,6 +877,7 @@ class PlaylistTrackRow extends ConsumerWidget {
     required this.music,
     required this.index,
     this.isPlaying = false,
+    this.bookmarked = false,
     this.isLandscape = false,
     this.selectionMode = false,
     this.selected = false,
@@ -875,6 +892,7 @@ class PlaylistTrackRow extends ConsumerWidget {
   final Music music;
   final int index;
   final bool isPlaying;
+  final bool bookmarked;
   final bool isLandscape;
   final bool selectionMode;
   final bool selected;
@@ -896,11 +914,12 @@ class PlaylistTrackRow extends ConsumerWidget {
     final type = context.bmType;
     final metrics = _TrackMetrics.of(isLandscape);
 
+    final highlighted = isPlaying || bookmarked;
     final row = SizedBox(
       height: metrics.height,
       child: Stack(
         children: [
-          if (isPlaying)
+          if (highlighted)
             Positioned.fill(child: ColoredBox(color: colors.accentSoft)),
           Positioned.fill(
             child: BmPressable(
@@ -949,10 +968,10 @@ class PlaylistTrackRow extends ConsumerWidget {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: type.label.copyWith(
-                              color: isPlaying
+                              color: highlighted
                                   ? colors.accentDeep
                                   : colors.textPrimary,
-                              fontWeight: isPlaying
+                              fontWeight: highlighted
                                   ? FontWeight.w600
                                   : FontWeight.w500,
                             ),
@@ -1047,6 +1066,14 @@ class PlaylistTrackRow extends ConsumerWidget {
     }
     if (isPlaying) {
       return const _PlayingBars();
+    }
+    if (bookmarked) {
+      return Icon(
+        Icons.bookmark_rounded,
+        size: BmTokens.iconMenu,
+        semanticLabel: '上次听到第 ${index + 1} 首',
+        color: colors.accentDeep,
+      );
     }
     return Text(
       '${index + 1}'.padLeft(2, '0'),
@@ -1273,4 +1300,3 @@ int _secondsOf(Music music) {
   if (music.pages.isNotEmpty) return music.pages.first.durationValue.inSeconds;
   return 0;
 }
-

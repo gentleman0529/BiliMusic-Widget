@@ -128,6 +128,14 @@ class DualAudioService {
   // 每次 playActive / stop / beginPlayRequest 都会自增这里，旧请求醒来后
   // 发现世代已变就整段放弃，不再产生任何副作用。
   int _playEpoch = 0;
+  Completer<bool>? _opening;
+
+  int _invalidateOpen() {
+    final opening = _opening;
+    _opening = null;
+    if (opening != null && !opening.isCompleted) opening.complete(false);
+    return ++_playEpoch;
+  }
 
   // 在途 crossfade 事务。用户暂停 / 停止 / 切歌时经 [_abortCrossfade] 置位，
   // 在途事务在每个 await 之后只认自己这一份标记，以「中止」收尾。
@@ -243,6 +251,15 @@ class DualAudioService {
   /// 占位模式仍要供 UI 读状态快照，所以同步 getter 必须先读这个。
   bool get _hasPlayer => _initialized && !_placeholder;
 
+  /// 冷启动后可以显示暂停的曲目，但此时 mpv 还没有可恢复的流。
+  bool get hasActiveSource => _hasPlayer && _activePlayer.currentUrl != null;
+
+  void restorePaused(Duration position, Duration duration) {
+    _position.value = position;
+    _duration.value = duration;
+    _playerState.value = const PlayerPaused();
+  }
+
   /// 获取待命播放器引用
   PlayerStateInfo get _standbyPlayer {
     return _playerA.role == PlayerRole.standby ? _playerA : _playerB;
@@ -309,7 +326,7 @@ class DualAudioService {
             ),
           )
           .listen((position) {
-            if (playerInfo.role == PlayerRole.active) {
+            if (playerInfo.role == PlayerRole.active && hasActiveSource) {
               _position.value = position;
               onPositionChanged?.call(position);
             }
@@ -529,11 +546,11 @@ class DualAudioService {
   /// 没有播放器实例（占位模式 / 未初始化）时退回状态里的位置，
   /// 不触碰 late 字段。
   Duration get currentPosition =>
-      _hasPlayer ? _activePlayer.player.state.position : _position.value;
+      hasActiveSource ? _activePlayer.player.state.position : _position.value;
 
   /// 获取当前音频时长(同步)
   Duration get currentDuration =>
-      _hasPlayer ? _activePlayer.player.state.duration : _duration.value;
+      hasActiveSource ? _activePlayer.player.state.duration : _duration.value;
 
   /// 当前已缓冲到的绝对位置（mpv `demuxer-cache-time`）。
   ///
@@ -543,7 +560,7 @@ class DualAudioService {
   /// bufferedPosition < updatePosition；未装载时两者都是零，天然退化为
   /// 旧行为。
   Duration get currentBufferedPosition {
-    if (!_hasPlayer) return _position.value;
+    if (!hasActiveSource) return _position.value;
     final state = _activePlayer.player.state;
     final position = state.position;
     final buffer = state.buffer;
@@ -552,11 +569,8 @@ class DualAudioService {
 
   /// 获取播放进度百分比
   double get progressPercentage {
-    final state = _activePlayer.player.state;
-    if (state.duration.inMilliseconds == 0) {
-      return 0.0;
-    }
-    return state.position.inMilliseconds / state.duration.inMilliseconds;
+    final total = currentDuration.inMilliseconds;
+    return total > 0 ? currentPosition.inMilliseconds / total : 0.0;
   }
 
   /// 是否处于淡入淡出中（替代旧 isCrossfading + crossfadeState）
@@ -753,9 +767,9 @@ class DualAudioService {
   /// 「已发起 play、还在装载 / 解码」，必须先按住——否则它会在新曲的
   /// 元数据下突然响起来，直到新流就绪才被替换。
   void beginPlayRequest() {
-    _playEpoch++;
+    _invalidateOpen();
     _abortCrossfade();
-    if (!_initialized || _disposed) return;
+    if (!_hasPlayer || _disposed) return;
     final player = _activePlayer.player;
     if (player.state.playing) return;
     unawaited(
@@ -765,24 +779,63 @@ class DualAudioService {
     );
   }
 
+  /// open 返回时文件可能还没解码。先订阅就绪事件，再以暂停状态打开；
+  /// 续播定位完成前不出声，切歌或停止则作废这次定位。
+  Future<void> _openAt(
+    mpv.PlayerApi player,
+    String url,
+    Duration startAt,
+    int epoch,
+  ) async {
+    if (startAt <= Duration.zero) return _setSource(player, url);
+    final ready = _opening = Completer<bool>();
+    final events =
+        Rx.merge([
+          player.stream.seekCompleted.map((_) => true),
+          player.stream.error.whereType<mpv.MpvEndFileError>().map(
+            (_) => false,
+          ),
+        ]).take(1).listen((loaded) {
+          if (!ready.isCompleted) ready.complete(loaded);
+        });
+    try {
+      await _setSource(player, url);
+      if (epoch != _playEpoch) return;
+      final loaded = await ready.future.timeout(const Duration(seconds: 15));
+      if (epoch != _playEpoch) return;
+      if (!loaded) throw StateError('无法装载续播曲目');
+      final duration = player.state.duration;
+      if (duration > Duration.zero && startAt >= duration) return;
+      try {
+        await player.seek(startAt, exact: true);
+      } on mpv.MpvException catch (error) {
+        debugPrint('[DualAudioService] 音源无法定位，从头播放: $error');
+      }
+    } finally {
+      if (identical(_opening, ready)) _opening = null;
+      await events.cancel();
+    }
+  }
+
   /// 使用活跃播放器播放URL（或本地文件路径）
-  Future<void> playActive(String url) async {
+  Future<void> playActive(
+    String url, {
+    Duration startAt = Duration.zero,
+  }) async {
     // 新的播放请求优先于在途 crossfade，让事务停在原处。
     _abortCrossfade();
-    final epoch = ++_playEpoch;
+    final epoch = _invalidateOpen();
     try {
       debugPrint('[DualAudioService] 开始播放 $url');
       _playerState.value = PlayerBuffering();
-      await _setSource(_activePlayer.player, url);
+      _position.value = startAt;
+      await _openAt(_activePlayer.player, url, startAt, epoch);
       // 装载期间已有更新的播放请求 / stop：旧请求直接收手，别在它之后
       // 再写音量、currentUrl 或发起 play() 把新曲盖掉。
       if (epoch != _playEpoch) {
         debugPrint('[DualAudioService] 播放请求已过期，放弃 $url');
         return;
       }
-      // 注意：这里**不能**再 seek(0)。open() 返回只等 loadfile 回复，此刻文件
-      // 尚未解码，mpv 对加载中的 seek 直接抛错（实测 MpvException code=-12）。
-      // 新 loadfile 本来就从 0 开始（工厂里已关 resumePlayback）。
       _relativeVolume.value = 1.0;
       final v = _numericalValue.value;
       await _activePlayer.player.setVolume(_toMpvVolume(v));
@@ -1103,7 +1156,7 @@ class DualAudioService {
   Future<void> cancelAndPlay(String? url) async {
     // 取消过渡也意味着「当前这次装载不再作数」。
     _abortCrossfade();
-    _playEpoch++;
+    _invalidateOpen();
     // 清掉 fade 子态
     if (_playerState.value is PlayerPlaying) {
       _playerState.value = PlayerPlaying();
@@ -1174,7 +1227,7 @@ class DualAudioService {
   Future<void> stop() async {
     // 先作废在途装载与 crossfade：stop 之后旧请求不得再 play()。
     _abortCrossfade();
-    _playEpoch++;
+    _invalidateOpen();
     await _activePlayer.player.stop();
     await _standbyPlayer.player.stop();
     // mpv 的 stop 会卸载文件并归零播放头，不需要（也不能）再 seek(0)：
@@ -1183,6 +1236,8 @@ class DualAudioService {
     _standbyPlayer.reset();
     _relativeVolume.value = 1.0;
     _playerState.value = PlayerIdle();
+    _position.value = Duration.zero;
+    _duration.value = Duration.zero;
     _actualQualityId.value = '';
     onStateChanged?.call(AudioState.stopped);
   }
@@ -1227,7 +1282,7 @@ class DualAudioService {
     }
     _disposed = true;
     _abortCrossfade();
-    _playEpoch++;
+    _invalidateOpen();
     debugPrint('[DualAudioService] 开始释放资源');
 
     // 取消所有订阅：先摘出快照再清空列表，避免「cancel 期间又有 add」导致

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/widgets.dart' show AppLifecycleListener;
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lyrics_now/lyrics_now.dart';
@@ -233,6 +234,10 @@ final playerCoordinatorProvider = Provider<PlayerCoordinator>((ref) {
     roamingService: ref.watch(roamingServiceProvider),
   );
   pc.initialize();
+  final lifecycle = AppLifecycleListener(
+    onPause: () => unawaited(pc.savePlaybackPosition()),
+  );
+  ref.onDispose(lifecycle.dispose);
   ref.onDispose(pc.dispose);
   return pc;
 });
