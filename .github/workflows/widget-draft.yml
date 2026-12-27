@@ -1,0 +1,38 @@
+name: Attach offline signing kit to the 1.12.1 draft
+on:
+  push:
+    branches: [publish/widget-1.12.1-draft]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  attach:
+    if: github.repository == 'gentleman0529/BiliMusic-Widget'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      KIT: BiliMusic-Widget-1.12.1-ARM64-local-sign.zip
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the build and package the offline helpers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/17972403679/zip > "$RUNNER_TEMP/build.zip"
+          echo "a16f78fd91d1a6822171aac881d2bf8315d46c967593c4c2d3561d0341db2bb5  $RUNNER_TEMP/build.zip" | sha256sum -c -
+          python3 tool/offline-sign/pack.py "$RUNNER_TEMP/build.zip" "$KIT"
+          echo "342f888203de6e7ad41726fd3521f410005731ea57cc80049c04f421fdde0790  $KIT" | sha256sum -c -
+      - name: Attach to draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/$GITHUB_REPOSITORY/releases/499471169 | jq -e '
+            .draft == true and .tag_name == "widget-1.12.1" and
+            .target_commitish == "b0888cb078fe7c615d01887fea29ec4c4316dc69"'
+          gh api -X POST -H "Content-Type: application/zip" --input "$KIT" \
+            "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/499471169/assets?name=$KIT" \
+            --jq '.state, .digest'
