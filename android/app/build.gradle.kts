@@ -51,7 +51,12 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            // CI 先构建未签名 APK，单独签名。保留本地原有的签名方式。
+            signingConfig = if (System.getenv("BILIMUSIC_UNSIGNED") == "1") {
+                null
+            } else {
+                signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            }
         }
     }
 }

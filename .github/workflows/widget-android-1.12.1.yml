@@ -1,0 +1,87 @@
+name: BiliMusic Widget Android 1.12.1
+on:
+  push:
+    branches: [release/widget-1.12.1]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GIT_LFS_SKIP_SMUDGE: '1'
+    steps:
+      - name: Check release signing configuration
+        id: config
+        env:
+          READY: ${{ secrets.KEYSTORE_BASE64 != '' && secrets.KEYSTORE_PASSWORD != '' && secrets.KEY_ALIAS != '' && secrets.KEY_PASSWORD != '' }}
+        run: echo "ready=$READY" >> "$GITHUB_OUTPUT"
+      - name: Require offline signing when the repository key is unavailable
+        if: steps.config.outputs.ready != 'true'
+        run: echo "::warning::Offline signing with the original key is required. No release will be published."
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.5
+          channel: stable
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter test --no-pub test/player/playback_restore_test.dart test/playlist/playlist_resume_test.dart
+      - name: Build widget APKs without a temporary signing key
+        env:
+          BILIMUSIC_UNSIGNED: '1'
+        run: flutter build apk --no-pub --release --split-per-abi
+      - name: Verify original application ID, version and libraries
+        run: |
+          set -euo pipefail
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          echo "TOOLS=$tools" >> "$GITHUB_ENV"
+          mkdir unsigned
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            src="build/app/outputs/flutter-apk/app-$abi-release.apk"
+            apk="unsigned/BiliMusic-Widget-1.12.1-$abi.apk"
+            "$tools/zipalign" -P 16 -f 4 "$src" "$apk"
+            "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/manifest"
+            grep -F "package: name='local.gentleman.bilimusic'" "$RUNNER_TEMP/manifest" | grep -F "versionName='1.12.1'"
+            python3 tool/verify_android_release.py "$apk"
+            unzip -Z1 "$apk" | grep -E 'libmpv.*so$'
+          done
+          (cd unsigned && sha256sum *.apk > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-for-local-signing-1.12.1
+          path: unsigned/*
+          if-no-files-found: error
+      - name: Sign only with the configured release key
+        if: steps.config.outputs.ready == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/widget-release.jks"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 -di > "$key"
+          mkdir signed
+          for apk in unsigned/*.apk; do
+            dest="signed/$(basename "$apk")"
+            "$TOOLS/apksigner" sign --ks "$key" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$dest" "$apk"
+            "$TOOLS/apksigner" verify --print-certs "$dest" | grep 'certificate SHA-256 digest'
+          done
+          (cd signed && sha256sum *.apk > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        if: steps.config.outputs.ready == 'true'
+        with:
+          name: signed-widget-1.12.1
+          path: |
+            signed/*.apk
+            signed/SHA256SUMS.txt
+          if-no-files-found: error
