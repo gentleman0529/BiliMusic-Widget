@@ -6,6 +6,12 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:bilimusic/core/network/passport_store.dart';
+import 'package:bilimusic/core/network/bili_cookie.dart';
+import 'package:bilimusic/core/storage/import_journal.dart';
+import 'package:bilimusic/core/storage/imported_login.dart';
+import 'package:bilimusic/features/playlist/library_backup.dart';
+import 'package:bilimusic/features/fav_sync/models/fav_import_record.dart';
+import 'package:bilimusic/features/player/logic/effects_codec.dart';
 import 'package:bilimusic/features/fav_sync/fav_sync_manager.dart';
 import 'package:bilimusic/features/player/logic/audio_effects_service.dart';
 import 'package:bilimusic/features/player/logic/dual_audio_service.dart';
@@ -29,22 +35,6 @@ class DataMigrationHelper {
   static const String _formatVersionKey = 'backup_version';
   static const String _cookiesKey = 'cookies';
   static const String _loginTimeKey = 'login_time';
-
-  /// 旧备份没有 `backup_format`，用这些顶层键判断它是不是数据备份。
-  static const Set<String> _knownTopLevelKeys = {
-    'settings',
-    'cookies',
-    'login_time',
-    'play_history',
-    'favorites',
-    'user_playlists',
-    'user_playlists_enhanced',
-    'current_queue',
-    'custom_tags',
-    'kv',
-    'audio_effects',
-    'fav_import_records',
-  };
 
   /// 备份里允许导出 / 导入的设置项及其默认值。
   ///
@@ -159,78 +149,254 @@ class DataMigrationHelper {
     return PickedBackup(data: data, compatibility: checkCompatibility(data));
   }
 
-  /// 把备份写回本地。**调用方负责先确认覆盖**。
-  Future<void> restore(Map<String, dynamic> data) async {
-    await playlistService.initialize();
-    final prefs = await SharedPreferences.getInstance();
-    await _restoreSettings(prefs, data['settings']);
-    await playlistService.importFromBackup(data);
-    await _restoreCredentials(prefs, data);
-    await _restorePlayerState(prefs, data);
-    debugPrint('[DataMigrationHelper] 数据导入完成');
-  }
+  /// Only one import may own the cross-store undo journal at a time.
+  static bool _restoring = false;
 
-  Future<void> _restoreSettings(
-    SharedPreferences prefs,
-    Object? rawSettings,
-  ) async {
-    if (rawSettings is! Map) return;
-    for (final entry in rawSettings.entries) {
-      final rawKey = entry.key;
-      if (rawKey is! String) continue;
-      final key = _legacySettingKeys[rawKey] ?? rawKey;
-      final fallback = _settingDefaults[key];
-      if (fallback == null) continue;
-
-      final value = entry.value;
-      if (fallback is bool && value is bool) {
-        await prefs.setBool(key, value);
-      } else if (fallback is int && value is num) {
-        await prefs.setInt(key, value.toInt());
-      } else if (fallback is double && value is num) {
-        await prefs.setDouble(key, value.toDouble());
-      } else if (fallback is String && value is String) {
-        await prefs.setString(key, value);
+  Future<void> restore(
+    Map<String, dynamic> data, {
+    BackupImportMode mode = BackupImportMode.merge,
+    bool importLogin = false,
+  }) async {
+    if (_restoring) throw StateError('另一项导入正在进行');
+    _restoring = true;
+    try {
+      final preview = inspect(data);
+      final replace = mode == BackupImportMode.replace;
+      if (replace && !preview.library.canReplace) {
+        throw const DataMigrationFormatException('旧备份缺少完整曲库，只能合并');
       }
+      if (importLogin && (!replace || !data.containsKey(_cookiesKey))) {
+        throw const DataMigrationFormatException('本次导入不能覆盖登录状态');
+      }
+
+      await playlistService.initialize();
+      final prefs = await SharedPreferences.getInstance();
+      await ImportJournal.recover(prefs);
+      final writes = <String, Object?>{};
+      if (replace) {
+        final settings = data['settings'] as Map?;
+        settings?.forEach((rawKey, value) {
+          final key = _legacySettingKeys[rawKey] ?? rawKey;
+          final fallback = _settingDefaults[key];
+          if (fallback == null) return;
+          writes[key as String] = fallback is int
+              ? (value as num).toInt()
+              : fallback is double
+              ? (value as num).toDouble()
+              : value as Object;
+        });
+        if (data.containsKey('player_volume')) {
+          writes[DualAudioService.KEY_VOLUME] = (data['player_volume'] as num?)
+              ?.toDouble()
+              .clamp(0.0, 1.0);
+        }
+        if (data.containsKey('audio_effects')) {
+          writes[AudioEffectsService.prefsKey] = data['audio_effects'];
+        }
+        if (data.containsKey('fav_import_records')) {
+          writes[FavSyncManager.prefsKey] = data['fav_import_records'];
+        }
+        if (importLogin) {
+          writes[ImportedLogin.key] = ImportedLogin.stage(
+            cookies: data[_cookiesKey] as String?,
+            loginTime: preview.signedIn ? data[_loginTimeKey] as String? : null,
+            refreshToken: preview.signedIn
+                ? data['refresh_token'] as String?
+                : null,
+          );
+        }
+      }
+      // SQLite retains its original pages until commit. A durable undo record
+      // covers preferences changed between this point and that same commit.
+      final token = writes.isEmpty
+          ? null
+          : await ImportJournal.begin(prefs, writes.keys);
+      try {
+        await ImportJournal.writeValues(prefs, writes);
+        await playlistService.applyLibraryBackup(
+          preview.library,
+          merge: !replace,
+          commitId: token,
+        );
+      } catch (_) {
+        if (token != null) await ImportJournal.recover(prefs);
+        rethrow;
+      }
+      if (token != null) {
+        try {
+          await ImportJournal.discard(prefs);
+        } catch (_) {
+          // Both stores have committed. The receipt makes the leftover undo
+          // record harmless and startup will retry its removal.
+          debugPrint('[DataMigrationHelper] 恢复记录将在下次启动时清理');
+        }
+      }
+    } finally {
+      _restoring = false;
     }
   }
 
-  Future<void> _restoreCredentials(
-    SharedPreferences prefs,
-    Map<String, dynamic> data,
-  ) async {
-    final cookies = data[_cookiesKey];
-    if (cookies is String && cookies.isNotEmpty) {
-      await prefs.setString(_cookiesKey, cookies);
-    }
-    final loginTime = data[_loginTimeKey];
-    if (loginTime is String) {
-      await prefs.setString(_loginTimeKey, loginTime);
-    }
-    final refreshToken = data['refresh_token'];
-    if (refreshToken is String && refreshToken.isNotEmpty) {
-      await prefs.setString(PassportStore.prefsKey, refreshToken);
-    }
-  }
+  /// Both file picker and direct calls run this same preflight.
+  static BackupPreview inspect(Map<String, dynamic> data) {
+    try {
+      Never bad(String key) => throw DataMigrationFormatException('字段 $key 无效');
+      final modern = data.containsKey(_formatKey);
+      if (modern && data[_formatKey] != format) bad(_formatKey);
+      final version = data[_formatVersionKey];
+      if (version != null &&
+          (version is! int || version < 1 || version > formatVersion)) {
+        throw const DataMigrationFormatException('不支持此备份格式版本，请先更新应用');
+      }
+      final library = LibraryBackup.parse(data);
+      // A settings.json, arbitrary JSON object or empty format marker is not
+      // a backup. Legacy files must have several independent library fields.
+      final signatures = [
+        library.favorites != null,
+        library.history != null,
+        library.hasPlaylistIndex,
+        library.playlists.isNotEmpty && library.songs.isNotEmpty,
+      ].where((v) => v).length;
+      if (signatures < (modern ? 1 : 2)) {
+        throw const DataMigrationFormatException('未找到可识别的 BiliMusic 曲库');
+      }
+      if (modern &&
+          version == 2 &&
+          (!library.canReplace ||
+              library.queue == null ||
+              library.tags == null ||
+              library.kv == null)) {
+        throw const DataMigrationFormatException('备份缺少必要的曲库字段');
+      }
+      final settings = data['settings'];
+      if (settings != null) {
+        if (settings is! Map) bad('settings');
+        settings.forEach((key, value) {
+          final fallback = _settingDefaults[_legacySettingKeys[key] ?? key];
+          if (fallback is bool && value is! bool ||
+              fallback is String && value is! String ||
+              fallback is num && (value is! num || !value.isFinite) ||
+              fallback is int && value is num && value != value.truncate()) {
+            bad('settings.$key');
+          }
+        });
+      }
+      final volume = data['player_volume'];
+      if (volume != null && (volume is! num || !volume.isFinite)) {
+        bad('player_volume');
+      }
+      final rawDate = data['exported_at'];
+      DateTime? exportedAt;
+      if (rawDate != null) {
+        if (rawDate is! String ||
+            (exportedAt = DateTime.tryParse(rawDate)) == null) {
+          bad('exported_at');
+        }
+      }
+      if (data[_loginTimeKey] != null && data[_loginTimeKey] is! String) {
+        bad(_loginTimeKey);
+      }
+      Object? embedded(String key) {
+        final value = data[key];
+        if (value == null) return null;
+        if (value is! String) bad(key);
+        try {
+          return jsonDecode(value);
+        } catch (_) {
+          bad(key);
+        }
+      }
 
-  Future<void> _restorePlayerState(
-    SharedPreferences prefs,
-    Map<String, dynamic> data,
-  ) async {
-    final volume = data['player_volume'];
-    if (volume is num) {
-      await prefs.setDouble(
-        DualAudioService.KEY_VOLUME,
-        volume.toDouble().clamp(0.0, 1.0),
+      final token = embedded('refresh_token');
+      if (data['refresh_token'] != null &&
+          (token is! Map ||
+              !token.containsKey('refresh_token') ||
+              (token['refresh_token'] != null &&
+                  token['refresh_token'] is! String))) {
+        bad('refresh_token');
+      }
+      final effects = embedded('audio_effects');
+      if (data['audio_effects'] != null) {
+        if (effects is! Map<String, dynamic>) bad('audio_effects');
+        EffectsCodec.decode(effects);
+      }
+      final sync = embedded('fav_import_records');
+      if (data['fav_import_records'] != null) {
+        if (sync is! List) bad('fav_import_records');
+        for (final entry in sync) {
+          final record = FavImportRecord.fromJson(
+            entry as Map<String, dynamic>,
+          );
+          if (record.playlistId.isEmpty || record.folderMediaId <= 0) {
+            bad('fav_import_records');
+          }
+        }
+      }
+
+      final rawCookies = data[_cookiesKey];
+      var signedIn = false;
+      if (rawCookies != null && rawCookies != '') {
+        if (rawCookies is! String) bad(_cookiesKey);
+        dynamic value;
+        try {
+          value = jsonDecode(rawCookies);
+        } on FormatException {
+          value = rawCookies;
+        }
+        if (value is Map && value.containsKey('cookies')) {
+          final entries = value['cookies'];
+          if (entries is! List) bad(_cookiesKey);
+          for (final entry in entries) {
+            final cookie = BiliCookie.fromJson(
+              Map<String, dynamic>.from(entry as Map),
+            );
+            if (cookie == null ||
+                cookie.name.isEmpty ||
+                cookie.domain.isEmpty) {
+              bad(_cookiesKey);
+            }
+            if (cookie.name == 'SESSDATA' &&
+                cookie.value.isNotEmpty &&
+                !cookie.isExpiredAt(DateTime.now())) {
+              signedIn = true;
+            }
+          }
+        } else if (value is Map) {
+          if (value.values.any((v) => v is! String)) bad(_cookiesKey);
+          signedIn = (value['SESSDATA'] as String? ?? '').isNotEmpty;
+        } else if (value is String) {
+          for (final item
+              in value
+                  .split(';')
+                  .map((s) => s.trim())
+                  .where((s) => s.isNotEmpty)) {
+            final sep = item.indexOf('=');
+            if (sep < 1 ||
+                !RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(item.substring(0, sep))) {
+              bad(_cookiesKey);
+            }
+            if (item.substring(0, sep) == 'SESSDATA' && sep + 1 < item.length) {
+              signedIn = true;
+            }
+          }
+        } else {
+          bad(_cookiesKey);
+        }
+      }
+      return BackupPreview(
+        library: library,
+        exportedAt: exportedAt,
+        signedIn: signedIn,
       );
-    }
-    final effects = data['audio_effects'];
-    if (effects is String && effects.isNotEmpty) {
-      await prefs.setString(AudioEffectsService.prefsKey, effects);
-    }
-    final favRecords = data['fav_import_records'];
-    if (favRecords is String) {
-      await prefs.setString(FavSyncManager.prefsKey, favRecords);
+    } on DataMigrationFormatException {
+      rethrow;
+    } on FormatException catch (e) {
+      // FormatException from jsonDecode may include credentials as its source;
+      // never return the raw input in an error message.
+      throw DataMigrationFormatException(
+        e.message.startsWith('备份字段') ? e.message : '备份数据格式错误',
+      );
+    } catch (_) {
+      throw const DataMigrationFormatException('备份包含无效数据，未导入');
     }
   }
 
@@ -240,7 +406,9 @@ class DataMigrationHelper {
   static Map<String, dynamic> decode(String content) {
     Object? raw;
     try {
-      raw = jsonDecode(content);
+      raw = jsonDecode(
+        content.startsWith('\uFEFF') ? content.substring(1) : content,
+      );
     } on FormatException catch (e) {
       throw DataMigrationFormatException('文件不是合法的 JSON：${e.message}');
     }
@@ -248,24 +416,8 @@ class DataMigrationHelper {
       throw const DataMigrationFormatException('文件根节点不是对象');
     }
     final data = raw.cast<String, dynamic>();
-    final formatName = data[_formatKey];
-    if (formatName != null) {
-      if (formatName != format) {
-        throw const DataMigrationFormatException('不是 BiliMusic 的数据文件');
-      }
-    } else if (!_looksLikeLegacyBackup(data)) {
-      throw const DataMigrationFormatException('不是 BiliMusic 的数据文件');
-    }
+    inspect(data);
     return data;
-  }
-
-  static bool _looksLikeLegacyBackup(Map<String, dynamic> data) {
-    return data.keys.any(
-      (key) =>
-          _knownTopLevelKeys.contains(key) ||
-          key.startsWith('playlist_info_') ||
-          key.startsWith('playlist_songs_'),
-    );
   }
 
   /// 读取备份里的数据版本 / 格式版本，供页面决定是否弹兼容性提示。
@@ -326,6 +478,7 @@ class PickedBackup {
 
   final Map<String, dynamic> data;
   final BackupCompatibility compatibility;
+  BackupPreview get preview => DataMigrationHelper.inspect(data);
 }
 
 /// 备份文件的版本信息。
@@ -365,4 +518,17 @@ class DataMigrationFormatException implements Exception {
 
   @override
   String toString() => message;
+}
+
+enum BackupImportMode { merge, replace }
+
+class BackupPreview {
+  const BackupPreview({
+    required this.library,
+    required this.exportedAt,
+    required this.signedIn,
+  });
+  final LibraryBackup library;
+  final DateTime? exportedAt;
+  final bool signedIn;
 }

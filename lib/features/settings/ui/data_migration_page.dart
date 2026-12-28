@@ -7,6 +7,11 @@ import 'package:restart_app/restart_app.dart';
 import '../../../app/app_providers.dart';
 import '../logic/data_migration_helper.dart';
 
+final dataMigrationHelperProvider = Provider<DataMigrationHelper>(
+  (ref) =>
+      DataMigrationHelper(playlistService: ref.watch(playlistServiceProvider)),
+);
+
 class DataMigrationPage extends ConsumerStatefulWidget {
   const DataMigrationPage({super.key});
 
@@ -25,9 +30,7 @@ class _DataMigrationPageState extends ConsumerState<DataMigrationPage> {
   @override
   void initState() {
     super.initState();
-    _helper = DataMigrationHelper(
-      playlistService: ref.read(playlistServiceProvider),
-    );
+    _helper = ref.read(dataMigrationHelperProvider);
   }
 
   @override
@@ -206,7 +209,7 @@ class _DataMigrationPageState extends ConsumerState<DataMigrationPage> {
                       ),
                       const SizedBox(height: 8),
                       BulletPoint(
-                        text: '导入数据将覆盖当前应用数据',
+                        text: '导入前会显示备份概况，默认合并曲库，不覆盖登录和设置',
                         textColor: Theme.of(context)
                             .colorScheme
                             .onPrimaryContainer,
@@ -218,7 +221,7 @@ class _DataMigrationPageState extends ConsumerState<DataMigrationPage> {
                             .onPrimaryContainer,
                       ),
                       BulletPoint(
-                        text: '请妥善保管导出的数据文件',
+                        text: '导出的文件可能包含登录凭据，请勿公开或发送给他人',
                         textColor: Theme.of(context)
                             .colorScheme
                             .onPrimaryContainer,
@@ -275,23 +278,28 @@ class _DataMigrationPageState extends ConsumerState<DataMigrationPage> {
       }
       if (!mounted) return;
 
-      // 版本异常与覆盖确认合成一次弹窗，避免连续两次打断用户。
-      final warning = _compatibilityWarning(backup.compatibility);
-      final confirmed = await _confirm(
-        warning?.title ?? '导入数据',
-        warning?.message ??
-            '导入将覆盖当前设置、登录状态、歌单、播放历史、收藏与播放队列，'
-                '且无法撤销。\n\n确定继续吗？',
+      final options = await showBmDialog<({BackupImportMode mode, bool login})>(
+        context: context,
+        builder: (_) => BackupImportDialog(backup: backup),
       );
-      if (!confirmed) {
+      if (!mounted) return;
+      if (options == null) {
         _showMessage('已取消导入');
         return;
       }
 
-      await _helper.restore(backup.data);
+      await _helper.restore(
+        backup.data,
+        mode: options.mode,
+        importLogin: options.login,
+      );
       if (!mounted) return;
-      setState(() => _isImporting = false);
-      await _showRestartDialog();
+      if (options.login) {
+        await Restart.restartApp(mode: RestartMode.process);
+        if (mounted) _showMessage('已导入，请重新打开应用以切换登录状态');
+      } else {
+        await _showRestartDialog();
+      }
     } on DataMigrationFormatException catch (e) {
       _showMessage('文件无法识别: ${e.message}');
     } catch (e) {
@@ -299,63 +307,6 @@ class _DataMigrationPageState extends ConsumerState<DataMigrationPage> {
     } finally {
       if (mounted) setState(() => _isImporting = false);
     }
-  }
-
-  ({String title, String message})? _compatibilityWarning(
-    BackupCompatibility compatibility,
-  ) {
-    if (compatibility.newerFormat) {
-      return (
-        title: '备份格式较新',
-        message:
-            '该备份由更新版本的应用生成（格式 v${compatibility.formatVersion}，'
-            '当前支持 v${DataMigrationHelper.formatVersion}），'
-            '部分数据可能无法识别。\n\n'
-            '继续导入将覆盖当前应用数据，是否继续？',
-      );
-    }
-    if (compatibility.missingVersion) {
-      return (
-        title: '版本信息缺失',
-        message:
-            '导入的数据文件中不包含版本信息，可能存在兼容性问题，'
-            '请确认是否选择了正确的数据文件。\n'
-            '如果此文件是在 1.3.04 以下的版本导出的，请忽视此提示。\n\n'
-            '继续导入将覆盖当前应用数据，是否继续？',
-      );
-    }
-    if (compatibility.newerThanApp) {
-      return (
-        title: '数据版本不兼容',
-        message:
-            '导入的数据文件版本为 ${compatibility.dataVersionCode}，'
-            '高于当前应用版本 ${compatibility.appVersionCode}，'
-            '可能存在兼容性问题。\n\n'
-            '继续导入将覆盖当前应用数据，是否继续？',
-      );
-    }
-    return null;
-  }
-
-  Future<bool> _confirm(String title, String message) async {
-    final confirmed = await showBmDialog<bool>(
-      context: context,
-      builder: (dialogContext) => BmDialog(
-        title: title,
-        message: message,
-        actions: [
-          BmDialogAction(
-            label: '取消',
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-          ),
-          BmDialogAction(
-            label: '继续导入',
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-          ),
-        ],
-      ),
-    );
-    return confirmed ?? false;
   }
 
   Future<void> _showRestartDialog() async {
@@ -388,6 +339,81 @@ class _DataMigrationPageState extends ConsumerState<DataMigrationPage> {
     messenger
       ..clearSnackBars()
       ..showSnackBar(SnackBar(content: Text(message)));
+  }
+}
+
+/// Preview is read-only. Dismissing the dialog performs no writes.
+class BackupImportDialog extends StatefulWidget {
+  const BackupImportDialog({required this.backup, super.key});
+  final PickedBackup backup;
+  @override
+  State<BackupImportDialog> createState() => _BackupImportDialogState();
+}
+
+class _BackupImportDialogState extends State<BackupImportDialog> {
+  late final preview = widget.backup.preview;
+  bool replace = false;
+  bool login = false;
+  @override
+  Widget build(BuildContext context) {
+    final library = preview.library;
+    final time = preview.exportedAt?.toLocal().toString().split('.').first;
+    final compat = widget.backup.compatibility;
+    return BmDialog(
+      title: '导入预览',
+      destructive: replace,
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text('备份时间：${time ?? '旧备份未记录'}'),
+          Text(
+            '歌单 ${library.playlists.length} 个 · 收藏 ${library.favorites?.length ?? 0} 首',
+          ),
+          if (compat.missingVersion || compat.newerThanApp)
+            const Text('备份版本与本机不同或未注明，请核对来源。'),
+          const Divider(),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('覆盖本机数据'),
+            subtitle: Text(
+              replace
+                  ? '替换曲库、设置与播放队列。'
+                  : library.canReplace
+                  ? '默认合并：只补充曲库，保留本机设置、登录和队列。'
+                  : '此备份不完整，只能合并；不会删除本机内容。',
+            ),
+            value: replace,
+            onChanged: library.canReplace
+                ? (value) => setState(() {
+                    replace = value;
+                    if (!value) login = false;
+                  })
+                : null,
+          ),
+          if (replace && widget.backup.data.containsKey('cookies'))
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('同时覆盖登录状态'),
+              subtitle: Text(
+                preview.signedIn ? '使用备份账号，导入后重新启动。' : '备份未登录；勾选将退出本机账号并重新启动。',
+              ),
+              value: login,
+              onChanged: (value) => setState(() => login = value ?? false),
+            ),
+        ],
+      ),
+      actions: [
+        BmDialogAction(label: '取消', onPressed: () => Navigator.pop(context)),
+        BmDialogAction(
+          label: replace ? '确认覆盖' : '合并曲库',
+          onPressed: () => Navigator.pop(context, (
+            mode: replace ? BackupImportMode.replace : BackupImportMode.merge,
+            login: login,
+          )),
+        ),
+      ],
+    );
   }
 }
 

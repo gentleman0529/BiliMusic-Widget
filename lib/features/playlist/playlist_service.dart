@@ -9,6 +9,8 @@ import 'package:bilimusic/core/storage/database.dart';
 import 'package:bilimusic/domain/play_mode.dart';
 
 import 'playback_bookmarks.dart';
+import 'library_backup.dart';
+import 'package:bilimusic/core/storage/import_journal.dart';
 import 'shuffle_session.dart';
 
 import 'package:bilimusic/domain/music.dart';
@@ -459,6 +461,35 @@ class PlaylistService {
 
   ShuffleSession? _shuffle;
 
+  // Explicit insertions outrank shuffle/repeat without changing the user's
+  // preferred mode. New insertions go immediately after the current track.
+  final List<Music> _upNext = [];
+  Music? _upNextAnchor;
+
+  void _clearUpNext() {
+    _upNext.clear();
+    _upNextAnchor = null;
+  }
+
+  Future<void> enqueueNext(Music track) => _serializeAdd(() async {
+    final playing = currentMusic;
+    if (playing == null || playing.sameTrackAs(track)) return;
+    final entries = List<Music>.of(_currentPlaylist.value);
+    final old = _findQueueIndex(entries, track);
+    final existing = old < 0 ? track : entries.removeAt(old);
+    final next = _findQueueIndex(entries, playing) + 1;
+    final entry = existing.cid.isEmpty && track.cid.isNotEmpty ? track : existing;
+    entries.insert(next, entry);
+    if (old != next || !identical(entry, existing)) {
+      await _rewriteCurrentPlaylistInOrder(entries, preserveSelection: true);
+    }
+    if (currentMusic?.sameTrackAs(playing) != true) return;
+    if (_upNextAnchor?.sameTrackAs(playing) != true) _clearUpNext();
+    _upNextAnchor = playing;
+    _upNext.removeWhere((m) => m.sameTrackAs(entry));
+    _upNext.insert(0, entry);
+  });
+
   void resetShuffle({bool start = false}) {
     _shuffle = null;
     if (start) _shuffleForCurrentQueue(null);
@@ -475,10 +506,37 @@ class PlaylistService {
   int? firstShuffleIndex() =>
       _shuffleForCurrentQueue(null).next(_playHistory.value);
 
+  /// Seed a reopened shuffle session only from actual, contiguous plays in
+  /// this queue. Do not invent a predecessor when the restored song was not
+  /// played (for example a failed offline selection).
+  void restoreShuffleHistory() {
+    final current = currentMusic;
+    final history = _playHistory.value;
+    if (current == null || history.isEmpty || history.first.key != current.key) {
+      return;
+    }
+    final queue = _currentPlaylist.value;
+    final keys = queue.map((m) => m.key).toSet();
+    final recent = history.takeWhile((m) => keys.contains(m.key)).toList();
+    final session = ShuffleSession(Random())..sync(queue);
+    for (final m in recent.reversed) {
+      session.select(m.key);
+    }
+    _shuffle = session;
+  }
+
   void rewindShuffle() => _shuffle?.rewind();
 
   void setCurrentIndex(int index) {
     if (index >= 0 && index < _currentPlaylist.value.length) {
+      final selected = _currentPlaylist.value[index];
+      final queued = _findQueueIndex(_upNext, selected);
+      if (queued >= 0) {
+        _upNext.removeRange(0, queued + 1);
+        _upNextAnchor = _upNext.isEmpty ? null : selected;
+      } else {
+        _clearUpNext();
+      }
       _shuffle?.sync(_currentPlaylist.value);
       _shuffle?.select(_currentPlaylist.value[index].key);
       _currentIndex.value = index;
@@ -617,7 +675,10 @@ class PlaylistService {
     await _loadCurrentPlaylist();
   }
 
-  Future<void> clearPlaylist() async {
+  Future<void> clearPlaylist() => _serializeAdd(_clearQueueNow);
+
+  Future<void> _clearQueueNow() async {
+    _clearUpNext();
     await _dbChecked.transaction((txn) async {
       await txn.delete('current_track');
       await bookmarks.clearQueue(txn);
@@ -664,6 +725,7 @@ class PlaylistService {
   Future<void> _rewriteCurrentPlaylistInOrder(
     List<Music> musics, {
     bool replace = false,
+    bool preserveSelection = false,
   }) async {
     final unique = <Music>[];
     for (final music in musics) {
@@ -675,7 +737,7 @@ class PlaylistService {
       }
     }
     if (unique.isEmpty) {
-      await clearPlaylist();
+      await _clearQueueNow();
       return;
     }
     final db = _dbChecked;
@@ -691,8 +753,18 @@ class PlaylistService {
       }
     });
     if (replace) {
+      _clearUpNext();
       _currentIndex.value = null;
       resetShuffle();
+    }
+    if (preserveSelection) {
+      // Resolve against the live selection when the transaction completes;
+      // moving a row before it must not change the item actually playing.
+      final selected = currentMusic;
+      final index = selected == null ? -1 : _findQueueIndex(unique, selected);
+      _currentPlaylist.value = unique;
+      _currentIndex.value = index < 0 ? null : index;
+      return;
     }
     await _loadCurrentPlaylist();
   }
@@ -700,7 +772,13 @@ class PlaylistService {
   int? getNextIndex(PlayMode playMode, {Random? random}) {
     final currentIdx = _currentIndex.value;
     final list = _currentPlaylist.value;
-    if (currentIdx == null || list.isEmpty) return null;
+    if (currentIdx == null || currentIdx >= list.length) return null;
+    if (_upNextAnchor?.sameTrackAs(list[currentIdx]) == true) {
+      for (final entry in _upNext) {
+        final index = _findQueueIndex(list, entry);
+        if (index >= 0 && index != currentIdx) return index;
+      }
+    }
     switch (playMode) {
       case PlayMode.sequential:
         return (currentIdx + 1) % list.length;
@@ -1294,170 +1372,104 @@ class PlaylistService {
     return result;
   }
 
-  /// 备份导入: 接受 `data_migration_page.dart` 旧格式的 map。
+  /// Direct database imports are still validated and atomic. Absent legacy
+  /// sections leave the corresponding local collection untouched.
   Future<void> importFromBackup(Map<String, dynamic> data) =>
-      _writeFavorite(() => _restoreBackup(data));
+      applyLibraryBackup(LibraryBackup.parse(data), merge: false);
 
-  Future<void> _restoreBackup(Map<String, dynamic> data) async {
+  Future<void> applyLibraryBackup(
+    LibraryBackup backup, {
+    required bool merge,
+    String? commitId,
+  }) => _writeFavorite(() async {
     final db = _dbChecked;
     await db.transaction((txn) async {
-      await txn.delete('current_track');
-      await txn.delete('play_history');
-      await txn.delete('favorite');
-      await txn.delete('playlist_song');
-      await txn.delete('playlist');
-      await txn.delete('custom_tag');
-
-      Future<void> insertMusicList(
-        Object? raw,
-        String table, {
-        required bool withPlayedAt,
-      }) async {
-        if (raw is! String) return;
-        try {
-          final list = jsonDecode(raw) as List;
-          var i = 0;
-          final now = DateTime.now().millisecondsSinceEpoch;
-          for (final entry in list) {
-            try {
-              final m = Music.fromJson(entry as Map<String, dynamic>);
-              final row = <String, Object?>{
-                'music_id': m.id,
-                'cid': m.cid,
-                'payload': jsonEncode(m.toJson()),
-              };
-              if (withPlayedAt) {
-                row['played_at'] = now - i++;
-              } else if (table == 'favorite') {
-                row['added_at'] = now;
-                row['sort_rank'] = list.length - i++;
-              }
-              await txn.insert(
-                table,
-                row,
-                conflictAlgorithm: ConflictAlgorithm.replace,
-              );
-            } catch (_) {}
-          }
-        } catch (_) {}
-      }
-
-      await insertMusicList(
-        data['current_queue'],
-        'current_track',
-        withPlayedAt: false,
-      );
-      await insertMusicList(
-        data['play_history'],
-        'play_history',
-        withPlayedAt: true,
-      );
-      await insertMusicList(data['favorites'], 'favorite', withPlayedAt: false);
-
-      final rawTags = data['custom_tags'];
-      if (rawTags is String) {
-        try {
-          final tags = jsonDecode(rawTags);
-          if (tags is List) {
-            for (final entry in tags) {
-              try {
-                final tag = PlaylistTag.fromJson(
-                  (entry as Map).cast<String, dynamic>(),
-                );
-                if (tag.isSystem) continue;
-                await txn.insert('custom_tag', {
-                  'id': tag.id,
-                  'payload': jsonEncode(tag.toJson()),
-                }, conflictAlgorithm: ConflictAlgorithm.replace);
-              } catch (_) {}
-            }
-          }
-        } catch (_) {}
-      }
-
-      // kv 表是新增的备份内容；旧备份里没有这一项时保留本机数据，
-      // 避免导入旧文件顺手清掉口味画像。
-      final rawKv = data['kv'];
-      Object? kv = rawKv;
-      if (rawKv is String) {
-        try {
-          kv = jsonDecode(rawKv);
-        } catch (_) {
-          kv = null;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final queue = backup.queue;
+      if (!merge && queue != null) {
+        await txn.delete('current_track');
+        for (final m in queue) {
+          await txn.insert('current_track', {
+            'music_id': m.id, 'cid': m.cid, 'payload': jsonEncode(m.toJson()),
+          });
         }
       }
-      if (kv is Map) {
+      Future<void> appendTracks(String table, List<Music>? tracks, String rankKey) async {
+        if (tracks == null) return;
+        if (!merge) await txn.delete(table);
+        final rows = await txn.rawQuery('SELECT MIN($rankKey) AS first FROM $table');
+        var rank = (rows.first['first'] as int? ?? (table == 'favorite' ? tracks.length : now) + 1) - 1;
+        for (final song in tracks) {
+          final m = table == 'favorite' ? song.withFavorite(true) : song;
+          await txn.insert(table, {
+            'music_id': m.id, 'cid': m.cid, 'payload': jsonEncode(m.toJson()),
+            rankKey: rank--, if (table == 'favorite') 'added_at': now,
+          }, conflictAlgorithm: ConflictAlgorithm.ignore);
+        }
+      }
+      await appendTracks('play_history', backup.history, 'played_at');
+      await appendTracks('favorite', backup.favorites, 'sort_rank');
+
+      final tags = backup.tags;
+      if (tags != null) {
+        if (!merge) await txn.delete('custom_tag');
+        for (final tag in tags.where((t) => !t.isSystem)) {
+          await txn.insert('custom_tag', {
+            'id': tag.id, 'payload': jsonEncode(tag.toJson()),
+          }, conflictAlgorithm: ConflictAlgorithm.ignore);
+        }
+      }
+      final kv = backup.kv;
+      if (!merge && kv != null) {
         await txn.delete('kv');
         for (final entry in kv.entries) {
-          if (entry.key is String && entry.value is String) {
-            await txn.insert('kv', {
-              'k': entry.key,
-              'v': entry.value,
-            }, conflictAlgorithm: ConflictAlgorithm.replace);
-          }
+          await txn.insert('kv', {'k': entry.key, 'v': entry.value});
         }
       }
-
-      final playlistEntries = <Map<String, dynamic>>[];
-      if (data['user_playlists_enhanced'] is String) {
-        try {
-          final list = jsonDecode(data['user_playlists_enhanced']) as List;
-          for (final entry in list) {
-            if (entry is Map<String, dynamic>) playlistEntries.add(entry);
-          }
-        } catch (_) {}
+      if (!merge && backup.hasPlaylistIndex) {
+        await txn.delete('playlist_song');
+        await txn.delete('playlist');
       }
-      data.forEach((key, value) {
-        if (key.startsWith('playlist_info_') && value is String) {
-          try {
-            final j = jsonDecode(value) as Map<String, dynamic>;
-            final id = key.substring('playlist_info_'.length);
-            j['id'] ??= id;
-            if (!playlistEntries.any((e) => e['id'] == id)) {
-              playlistEntries.add(j);
-            }
-          } catch (_) {}
+      for (final p in backup.playlists.values) {
+        await txn.insert('playlist', _playlistRow(p),
+            conflictAlgorithm: ConflictAlgorithm.ignore);
+      }
+      for (final entry in backup.songs.entries) {
+        final id = entry.key;
+        final rows = await txn.rawQuery(
+          'SELECT MAX(position) AS last FROM playlist_song WHERE playlist_id = ?', [id],
+        );
+        var pos = (rows.first['last'] as int? ?? -1) + 1;
+        for (final m in entry.value) {
+          await txn.insert('playlist_song', {
+            'playlist_id': id, 'music_id': m.id, 'cid': m.cid,
+            'position': pos++, 'payload': jsonEncode(m.toJson()), 'added_at': now,
+          }, conflictAlgorithm: ConflictAlgorithm.ignore);
         }
-      });
-
-      for (final raw in playlistEntries) {
-        try {
-          final p = Playlist.fromJson(raw);
-          await txn.insert(
-            'playlist',
-            _playlistRow(p),
-            conflictAlgorithm: ConflictAlgorithm.replace,
-          );
-        } catch (_) {}
+        await txn.rawUpdate(
+          'UPDATE playlist SET song_count = (SELECT COUNT(*) FROM playlist_song WHERE playlist_id = ?) WHERE id = ?',
+          [id, id],
+        );
       }
-
-      for (final key in data.keys) {
-        if (!key.startsWith('playlist_songs_')) continue;
-        if (data[key] is! String) continue;
-        final id = key.substring('playlist_songs_'.length);
-        try {
-          final list = jsonDecode(data[key] as String);
-          if (list is! List) continue;
-          var pos = 0;
-          for (final entry in list) {
-            try {
-              final m = Music.fromJson(entry as Map<String, dynamic>);
-              await txn.insert('playlist_song', {
-                'playlist_id': id,
-                'music_id': m.id,
-                'cid': m.cid,
-                'position': pos++,
-                'payload': jsonEncode(m.toJson()),
-                'added_at': DateTime.now().millisecondsSinceEpoch,
-              }, conflictAlgorithm: ConflictAlgorithm.ignore);
-            } catch (_) {}
-          }
-        } catch (_) {}
-      }
+      if (commitId != null) await ImportJournal.commit(txn, commitId);
     });
-
-    await _loadAll();
-  }
+    try {
+      if (merge) {
+        // Do not reset the playing index, queue or in-memory playback bookmarks
+        // merely because a library was merged.
+        await _loadFavorites();
+        await _loadPlayHistory();
+        await _loadUserPlaylists();
+        await _loadCustomTags();
+      } else {
+        await _loadAll();
+      }
+    } catch (_) {
+      // A read/notification failure *after commit* is not a failed restore:
+      // the new library is complete on disk; startup reloads it from SQLite.
+      debugPrint('[PlaylistService] 曲库已提交，重启后将刷新显示');
+    }
+  });
 
   /// 清除所有列表数据。Settings/cookies/login 不在范围内。
   Future<void> clearAllUserData() => _writeFavorite(() async {

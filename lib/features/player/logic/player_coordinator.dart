@@ -71,6 +71,7 @@ class PlayerCoordinator {
   // 最新一次切歌请求的世代；非 null 表示它还在取流 / 装载。
   // 这段时间里旧曲的 EOF 和预加载触发都要暂避，不能把索引再往前推。
   int? _pendingPlayIntent;
+  Duration? _pendingStartAt;
 
   // 定时关闭（播完整首再停止）：到点后不立即暂停，等当前曲目自然播完再暂停。
   // 由 SleepTimerService 经 armPauseAfterCurrentTrack 置位；
@@ -82,7 +83,8 @@ class PlayerCoordinator {
 
   // 漫游状态机：与 PlayMode 正交，由 profile_page 单独控制进入/退出
   _RoamSession? _roamSession;
-  bool _roamFetchInFlight = false;
+  _RoamSession? _refillingSession;
+  int _roamRevision = 0;
 
   /// 漫游会话是否活跃（供漫游 UI 订阅，见 `isRoamingProvider`）。
   ///
@@ -134,6 +136,9 @@ class PlayerCoordinator {
     final track = currentMusic;
     if (_playIntentEpoch == 0 && saved != null && track != null) {
       _audioService.setPlayMode(saved.mode);
+      if (saved.mode == PlayMode.shuffle) {
+        _playlistService.restoreShuffleHistory();
+      }
       _bookmarkedTrack = track;
       _sourcePlaylistId = saved.playlistId;
       _savedPosition = saved.position;
@@ -283,22 +288,38 @@ class PlayerCoordinator {
     }
   }
 
+  bool _sameQueue(List<Music> songs) {
+    final queue = playlist.value;
+    return songs.length == queue.length &&
+        Iterable<int>.generate(songs.length)
+            .every((i) => songs[i].sameTrackAs(queue[i]));
+  }
+
+  /// Identical tracks can belong to different playlists. Opening a shared
+  /// track should adopt the newly selected playlist, not the old queue.
+  bool usesPlaylist(List<Music> songs, {String? playlistId}) =>
+      !isRoaming && _sourcePlaylistId == playlistId && _sameQueue(songs);
+
   /// 歌单的播放全部和续播共享同一条换队列路径。定位按曲目标识，
   /// 不能直接用页面下标（队列会去重，歌单也可能被重新排序）。
   Future<void> playPlaylist(
     List<Music> songs, {
     String? playlistId,
     PlaybackBookmark? resumeFrom,
+    Music? startWith,
   }) async {
+    assert(startWith == null || resumeFrom == null);
     if (songs.isEmpty) return;
-    final target = resumeFrom?.findIn(songs);
+    final selection = startWith == null
+        ? resumeFrom
+        : PlaybackBookmark(id: startWith.id, cid: startWith.cid);
+    final target = selection?.findIn(songs);
     if (target != null && target < 0) return;
-    final queue = playlist.value;
-    final sameQueue =
-        songs.length == queue.length &&
-        Iterable<int>.generate(songs.length)
-            .every((i) => songs[i].sameTrackAs(queue[i]));
-    if (target != null &&
+    // Leaving roam must issue a serialized queue replacement even if the
+    // rows currently match: an earlier recommendation append may be in flight.
+    final sameQueue = !isRoaming && _sameQueue(songs);
+    if (resumeFrom != null &&
+        target != null &&
         sameQueue &&
         !isRoaming &&
         _sourcePlaylistId == playlistId &&
@@ -323,15 +344,21 @@ class PlayerCoordinator {
       final shuffle = playMode.value == PlayMode.shuffle;
       _playlistService.resetShuffle(start: shuffle);
       final index =
-          resumeFrom?.findIn(playlist.value) ??
+          selection?.findIn(playlist.value) ??
           (shuffle ? _playlistService.firstShuffleIndex() : 0);
       if (index == null || index < 0 || index >= playlistLength) return;
       _sourcePlaylistId = playlistId;
       _playlistService.setCurrentIndex(index);
-      await _playCurrentTrack(
-        existingIntent: intent,
-        startAt: resumeFrom?.position ?? Duration.zero,
-      );
+      final offset = resumeFrom?.position ?? Duration.zero;
+      final selected = currentMusic;
+      if (!sameQueue && selected != null) {
+        // Persist the selected row before potentially slow network I/O. If the
+        // process is killed offline, the new queue must not reopen unselected.
+        _pendingStartAt = offset;
+        await _recordTrack(selected, offset);
+        if (!_isCurrentIntent(intent)) return;
+      }
+      await _playCurrentTrack(existingIntent: intent, startAt: offset);
     } finally {
       if (_pendingPlayIntent == intent) _pendingPlayIntent = null;
     }
@@ -413,6 +440,7 @@ class PlayerCoordinator {
   int _beginPlayIntent() {
     final epoch = ++_playIntentEpoch;
     _pendingPlayIntent = epoch;
+    _pendingStartAt = null;
     _audioService.beginPlayRequest();
     return epoch;
   }
@@ -458,9 +486,8 @@ class PlayerCoordinator {
     final music = _preloadedMusic;
     if (index == null || music == null) return false;
     if (!_queueEntryMatches(index, music)) return false;
-    return _audioService.playMode.value != PlayMode.shuffle ||
-        index ==
-            _playlistService.getNextIndex(PlayMode.shuffle, random: _random);
+    return index ==
+        _playlistService.getNextIndex(playMode.value, random: _random);
   }
 
   bool get _standbyReady => _hasValidPreload && _audioService.isStandbyReady;
@@ -472,6 +499,7 @@ class PlayerCoordinator {
   }) async {
     final intent = existingIntent ?? _beginPlayIntent();
     if (!_isCurrentIntent(intent)) return;
+    _pendingStartAt = startAt;
     // 明确的切歌动作优先于还在防抖窗口里的「下一首」。
     _debounceTimer?.cancel();
 
@@ -553,7 +581,12 @@ class PlayerCoordinator {
       await _audioService.stop();
       if (_isCurrentIntent(intent) &&
           currentMusic?.sameTrackAs(music) == true) {
+        // The replacement queue is already on disk. Persist its selected row
+        // even without a stream so a cold restart can offer an offline retry.
+        _notificationService.updateMediaInfo(music);
         _audioService.restorePaused(startAt, music.duration ?? Duration.zero);
+        await _recordTrack(music, startAt);
+        if (_isCurrentIntent(intent)) _updateNotificationControls();
       }
     } finally {
       if (_pendingPlayIntent == intent) {
@@ -565,20 +598,28 @@ class PlayerCoordinator {
   /// 暂停播放
   Future<void> pause() async {
     final track = currentMusic;
-    if (_hasPendingPlayIntent &&
-        !_audioService.hasActiveSource &&
-        track != null) {
-      // 冷启动取流中收到暂停（例如耳机拔出），不能让迟到的流重新出声。
-      final offset = _audioService.currentPosition;
+    _debounceTimer?.cancel();
+    if (_hasPendingPlayIntent) {
+      // An old source can still be active while the selected song is loading.
+      // Stop invalidates its decoder request as well as the coordinator epoch.
+      final offset =
+          _pendingStartAt ??
+          (track != null && _bookmarkedTrack?.sameTrackAs(track) == true
+              ? (_audioService.hasActiveSource
+                    ? _audioService.currentPosition
+                    : _savedPosition)
+              : Duration.zero);
       _cancelPendingPlayIntent();
       final epoch = _playIntentEpoch;
       await _audioService.stop();
-      if (!_isCurrentIntent(epoch)) return;
+      if (!_isCurrentIntent(epoch) || track == null) return;
       _audioService.restorePaused(offset, track.duration ?? Duration.zero);
+      _notificationService.updateMediaInfo(track);
+      await _recordTrack(track, offset);
     } else {
       await _audioService.pause();
+      await savePlaybackPosition();
     }
-    await savePlaybackPosition();
     _updateNotificationControls();
   }
 
@@ -715,7 +756,8 @@ class PlayerCoordinator {
       // 如果当前歌曲播放超过3秒,则重新播放当前歌曲
       if (_audioService.playMode.value != PlayMode.shuffle &&
           _audioService.currentPosition > const Duration(seconds: 3)) {
-        await _audioService.seek(Duration.zero);
+        // A restored bottom bar is a paused snapshot, not an open mpv file.
+        await seek(Duration.zero);
         return;
       }
 
@@ -757,15 +799,9 @@ class PlayerCoordinator {
       return;
     }
 
-    final currentIndex = _playlistService.currentIndexSync!;
-
-    await _playlistService.addToPlaylist(music);
-
-    final playlist = _playlistService.currentPlaylist.value;
-    final newIndex = playlist.indexWhere((m) => _sameTrack(m, music));
-    if (newIndex == -1) return;
-
-    await _playlistService.moveInPlaylist(newIndex, currentIndex + 1);
+    if (_sameTrack(currentMusic, music)) return;
+    await _playlistService.enqueueNext(music);
+    _clearPreloadState();
   }
 
   /// 从当前播放队列删除一首曲目。
@@ -818,6 +854,11 @@ class PlayerCoordinator {
 
   /// 清空播放列表（带停播放器副作用；纯数据操作由 UI 经 playlistCommands 直连 Service）
   Future<void> clearPlaylist() async {
+    stopRoam();
+    await _clearPlaybackQueue();
+  }
+
+  Future<void> _clearPlaybackQueue() async {
     _saveBeforeLeaving(null);
     _bookmarkedTrack = null;
     _sourcePlaylistId = null;
@@ -1153,8 +1194,9 @@ class PlayerCoordinator {
       _finishTrackBeforeTransition = false;
       final playMode = _audioService.playMode.value;
 
-      if (playMode == PlayMode.loop) {
-        // 单曲循环:直接重播
+      if (playMode == PlayMode.loop &&
+          _playlistService.getNextIndex(playMode) == currentIndex) {
+        // 单曲循环；用户指定的「下一首」优先。
         await _audioService.seek(Duration.zero);
         await _audioService.resume();
       } else if (_settingsManager.crossfadeEnabled && _standbyReady) {
@@ -1215,9 +1257,10 @@ class PlayerCoordinator {
   ///
   /// 空歌单保护：歌单为空时直接 return，不创建 session、不抛错。
   Future<void> startRoam(String playlistId, RoamStyle style) async {
-    // 先保存离开的歌单，再清队列，避免漫游覆盖歌单断点。
-    await clearPlaylist();
+    stopRoam();
+    final revision = _roamRevision;
 
+    // Load first: an empty or superseded seed list must not erase the queue.
     // 加载种子歌曲
     final List<Music> seeds;
     if (playlistId == 'favorites') {
@@ -1225,12 +1268,16 @@ class PlayerCoordinator {
     } else {
       seeds = await _playlistService.loadPlaylistSongs(playlistId);
     }
+    if (_roamRevision != revision) return;
     if (seeds.isEmpty) {
       debugPrint('[PlayerCoordinator] startRoam: empty playlist $playlistId');
       return;
     }
 
+    await _clearPlaybackQueue();
+    if (_roamRevision != revision) return;
     await _playlistService.addAllToPlaylist(seeds);
+    if (_roamRevision != revision) return;
     _playlistService.setCurrentIndex(0);
 
     _setRoamSession(
@@ -1257,15 +1304,17 @@ class PlayerCoordinator {
     required RoamStyle style,
     required List<Music> seeds,
   }) async {
-    // 先保存离开的歌单，再清队列，避免漫游覆盖歌单断点。
-    await clearPlaylist();
-
     if (songs.isEmpty) {
       debugPrint('[PlayerCoordinator] applyRoamPlaylist: empty songs');
       return;
     }
 
+    stopRoam();
+    final revision = _roamRevision;
+    await _clearPlaybackQueue();
+    if (_roamRevision != revision) return;
     await _playlistService.addAllToPlaylist(songs);
+    if (_roamRevision != revision) return;
     _playlistService.setCurrentIndex(0);
 
     _setRoamSession(
@@ -1284,6 +1333,7 @@ class PlayerCoordinator {
 
   /// 退出漫游模式：停用 session，播放模式切回顺序播放，队列保留。
   void stopRoam() {
+    _roamRevision++;
     if (_roamSession == null) return;
     _setRoamSession(null);
     debugPrint('[PlayerCoordinator] roam stopped');
@@ -1306,7 +1356,7 @@ class PlayerCoordinator {
   /// 也可在 startRoam 后立即调一次（用户切换歌单后立刻预填）。
   void _checkRoamRefill() {
     final session = _roamSession;
-    if (session == null || _roamFetchInFlight) return;
+    if (session == null || identical(_refillingSession, session)) return;
     final idx = _playlistService.currentIndexSync;
     if (idx == null) return;
 
@@ -1323,7 +1373,7 @@ class PlayerCoordinator {
   /// - 主种子 = 当前播放的歌曲
   /// - 副种子 = 从 session.seeds 中随机抽 1 颗（避免与当前曲重复）
   /// - 两个种子并发 fetchBatch(size: 2) → 合并 → shuffle → take 4
-  /// - `_roamFetchInFlight` 防重入
+  /// - 按会话防重入；旧会话的返回不能污染新队列
   /// - 失败 / 0 候选：debugPrint 留痕，下次 currentIndex 变化再用新 seed 重试
   Future<void> _triggerRoamFetch() async {
     final session = _roamSession;
@@ -1339,13 +1389,14 @@ class PlayerCoordinator {
         ? [current, companion]
         : [current];
 
-    _roamFetchInFlight = true;
+    _refillingSession = session;
     try {
       final futures = seeds.map(
         (s) =>
             _roamingService.fetchBatch(seed: s, style: session.style, size: 2),
       );
       final batches = await Future.wait(futures);
+      if (!identical(_roamSession, session)) return;
       final merged = batches.expand((l) => l).toList()..shuffle(_random);
       final unique = _dedupByIdCid(merged).take(4).toList();
       if (unique.isNotEmpty) {
@@ -1359,7 +1410,7 @@ class PlayerCoordinator {
     } catch (e) {
       debugPrint('[PlayerCoordinator] roam refill failed: $e');
     } finally {
-      _roamFetchInFlight = false;
+      if (identical(_refillingSession, session)) _refillingSession = null;
     }
   }
 
@@ -1437,6 +1488,13 @@ class PlayerCoordinator {
           currentMusic != null && _playlistService.isFavorite(currentMusic),
     );
 
+    // 清空队列（包括删掉最后一首）后，迟到的位置/状态回调也不能
+    // 把旧媒体信息或「正在播放」重新推给系统和桌面组件。
+    if (playlist.isEmpty) {
+      _notificationService.clearQueue();
+      return;
+    }
+
     _notificationService.updatePlaybackState(
       playing: _audioService.isPlaying,
       position: _audioService.currentPosition,
@@ -1505,6 +1563,8 @@ class PlayerCoordinator {
 
   /// 释放资源
   Future<void> dispose() async {
+    _roamRevision++;
+    _roamSession = null;
     _cancelPendingPlayIntent();
     _audioService.onPlaybackCompleted = null;
     _audioService.onPositionChanged = null;

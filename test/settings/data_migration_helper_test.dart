@@ -2,6 +2,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:bilimusic/features/playlist/playlist_service.dart';
+import 'package:bilimusic/features/playlist/library_backup.dart';
+import 'package:bilimusic/core/storage/imported_login.dart';
 import 'package:bilimusic/features/settings/logic/data_migration_helper.dart';
 
 /// [PlaylistService] 的替身：数据迁移测试只关心 map 的拼装与落盘，
@@ -10,7 +12,7 @@ class _FakePlaylistService extends PlaylistService {
   _FakePlaylistService(this.exportData);
 
   final Map<String, String?> exportData;
-  Map<String, dynamic>? imported;
+  LibraryBackup? imported;
 
   @override
   Future<void> initialize() async {}
@@ -19,8 +21,12 @@ class _FakePlaylistService extends PlaylistService {
   Future<Map<String, String?>> exportForBackup() async => exportData;
 
   @override
-  Future<void> importFromBackup(Map<String, dynamic> data) async {
-    imported = data;
+  Future<void> applyLibraryBackup(
+    LibraryBackup backup, {
+    required bool merge,
+    String? commitId,
+  }) async {
+    imported = backup;
   }
 }
 
@@ -97,25 +103,33 @@ void main() {
       final fake = _FakePlaylistService({});
       final helper = DataMigrationHelper(playlistService: fake);
 
-      await helper.restore(<String, dynamic>{
-        'settings': <String, dynamic>{
-          'theme_mode': 'dark',
-          'theme_color': 'nord',
-          'notifications_enabled': false,
-          'always_show_mini_player': false,
-          'crossfade_duration': 4000.0,
-          'audio_exclusive': true,
-          'unknown_key': 'ignored',
+      await helper.restore(
+        <String, dynamic>{
+          'settings': <String, dynamic>{
+            'theme_mode': 'dark',
+            'theme_color': 'nord',
+            'notifications_enabled': false,
+            'always_show_mini_player': false,
+            'crossfade_duration': 4000.0,
+            'audio_exclusive': true,
+            'unknown_key': 'ignored',
+          },
+          'cookies': '{"SESSDATA":"sess"}',
+          'refresh_token': '{"version":1,"refresh_token":"token"}',
+          'player_volume': 1.5,
+          'audio_effects': '{"aneq":{"enabled":true}}',
+          'fav_import_records': '[]',
+          'current_queue': '[]',
+          'play_history': '[]',
+          'favorites': '[]',
+          'user_playlists': '[]',
         },
-        'cookies': '{"SESSDATA":"sess"}',
-        'refresh_token': '{"version":1,"refresh_token":"token"}',
-        'player_volume': 1.5,
-        'audio_effects': '{"aneq":{"enabled":true}}',
-        'fav_import_records': '[]',
-        'current_queue': '[]',
-      });
+        mode: BackupImportMode.replace,
+        importLogin: true,
+      );
 
       final prefs = await SharedPreferences.getInstance();
+      await ImportedLogin.activate(prefs);
       expect(prefs.getString('appearance'), 'dark');
       expect(prefs.getString('theme'), 'nord');
       expect(prefs.getBool('notifications_enabled'), false);
@@ -130,7 +144,7 @@ void main() {
       expect(prefs.getString('fav_import_records'), '[]');
 
       expect(fake.imported, isNotNull);
-      expect(fake.imported!['current_queue'], '[]');
+      expect(fake.imported!.queue, isEmpty);
     });
 
     test('非法 JSON / 非对象根节点抛格式异常', () {
@@ -151,8 +165,8 @@ void main() {
         throwsA(isA<DataMigrationFormatException>()),
       );
       expect(
-        DataMigrationHelper.decode('{"backup_format":"bilimusic"}')['settings'],
-        isNull,
+        () => DataMigrationHelper.decode('{"backup_format":"bilimusic"}'),
+        throwsA(isA<DataMigrationFormatException>()),
       );
     });
   });

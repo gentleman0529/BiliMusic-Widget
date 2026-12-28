@@ -39,9 +39,8 @@ class NotificationService {
   void initialize(BaseAudioHandler audioHandler) {
     _audioHandler = audioHandler;
     // 队列与系统媒体服务并行初始化，补发可能先到的恢复状态。
-    final item = _lastMediaItem;
     final state = _lastPlaybackState;
-    if (item != null) audioHandler.mediaItem.add(item);
+    audioHandler.mediaItem.add(_lastMediaItem);
     if (state != null) audioHandler.playbackState.add(state);
     _updateWidget();
   }
@@ -112,7 +111,11 @@ class NotificationService {
       if (isPlaying) MediaControl.pause else MediaControl.play,
       MediaControl.skipToNext,
       MediaControl(
-        androidIcon: 'drawable/ic_favorite_border',
+        androidIcon: const [
+          'drawable/ic_widget_repeat',
+          'drawable/ic_widget_repeat_one',
+          'drawable/ic_widget_shuffle',
+        ][widgetPlayMode],
         label: _widgetMode,
         action: MediaAction.custom,
         customAction: const CustomMediaAction(name: 'widget_toggle_play_mode'),
@@ -131,6 +134,16 @@ class NotificationService {
   /// 发送自定义事件
   void sendCustomEvent(Map<String, dynamic> event) {
     _audioHandler?.customEvent.add(event);
+  }
+
+  /// 队列为空时，系统媒体会话和桌面组件都不再展示上一首。
+  /// 仅仅按「停止」则保留曲目，用户仍可从原进度续播。
+  void clearQueue() {
+    if (_lastMediaItem != null) {
+      _lastMediaItem = null;
+      _audioHandler?.mediaItem.add(null);
+    }
+    stop();
   }
 
   /// 停止通知

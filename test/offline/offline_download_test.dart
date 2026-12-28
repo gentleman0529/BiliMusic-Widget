@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -239,18 +240,176 @@ void main() {
     expect(await service.count(), 0);
   });
 
-  test('清理残留会顺带清掉目录探测中途被杀留下的写探针文件', () async {
-    // 模拟两处残留：探测目录时被杀留下的探针，以及下载中途被杀留下的 .part。
-    final probeLeftover = File(
-      p.join(baseDir.path, StoragePathResolver.probeFileName),
+  test('刷新时保留正在写的文件，下载继续并登记完整内容', () async {
+    final halfReceived = Completer<void>();
+    final resume = Completer<void>();
+    Stream<List<int>> chunks() async* {
+      yield [1, 2];
+      await resume.future;
+      yield [3, 4];
+    }
+
+    service.overrideForTest(
+      db: db,
+      baseDir: baseDir.path,
+      httpClient: _StreamingClient(chunks()),
     );
-    await probeLeftover.writeAsString('probe');
-    final partLeftover = File(p.join(baseDir.path, '_', 'x.m4a.part'));
-    await partLeftover.parent.create(recursive: true);
-    await partLeftover.writeAsString('半成品');
+    final transfer = service.download(
+      music: sampleMusic(),
+      audioUrl: 'https://cdn.example.com/live',
+      qualityId: '30280',
+      onProgress: (p) {
+        if (p.received == 2 && !halfReceived.isCompleted) {
+          halfReceived.complete();
+        }
+      },
+    );
+    try {
+      await halfReceived.future;
+      late File active;
+      // A progress callback is delivered before IOSink necessarily writes its
+      // buffered bytes. Wait for the first chunk to really exist on disk.
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      await Future.doWhile(() async {
+        for (final file
+            in baseDir.listSync(recursive: true).whereType<File>()) {
+          if (await file.length() >= 2) {
+            active = file;
+            return false;
+          }
+        }
+        if (DateTime.now().isAfter(deadline)) {
+          fail('first chunk was not written');
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        return true;
+      });
+      // A stalled but still live transfer must survive even the stale-age test.
+      await active.setLastModified(
+        DateTime.now().subtract(const Duration(days: 3)),
+      );
+      expect(await service.purgeMissing(), 0);
+      expect(await active.exists(), isTrue);
+    } finally {
+      resume.complete();
+      final track = await transfer;
+      expect(await File(track.filePath).readAsBytes(), [1, 2, 3, 4]);
+      expect(await service.count(), 1);
+    }
+  });
+
+  test('中途取消只移除本次临时文件，不覆盖或删除同名友邻文件', () async {
+    final music = sampleMusic();
+    final stem = OfflineCacheService.buildFileName(music, music.cid);
+    final otherFile = File(
+      p.join(
+        baseDir.path,
+        OfflineCacheService.bucketOf(stem),
+        '$stem.m4a.part',
+      ),
+    );
+    await otherFile.parent.create(recursive: true);
+    await otherFile.writeAsString('another download');
+    service.overrideForTest(
+      db: db,
+      baseDir: baseDir.path,
+      httpClient: _StreamingClient(
+        Stream.fromIterable([
+          [1, 2],
+          [3, 4],
+        ]),
+      ),
+    );
+
+    await expectLater(
+      service.download(
+        music: music,
+        audioUrl: 'https://cdn.example.com/cancel',
+        qualityId: '30280',
+        onProgress: (_) => service.cancel(music.id, music.cid),
+      ),
+      throwsA(anything),
+    );
+
+    expect(await service.count(), 0);
+    expect(service.isDownloading(music.id, music.cid), isFalse);
+    expect(await otherFile.readAsString(), 'another download');
+    expect(
+      baseDir.listSync(recursive: true).whereType<File>().map((f) => f.path),
+      [otherFile.path],
+    );
+  });
+
+  test('仅清理专用暂存目录的旧残片和根探针，保留其他文件', () async {
+    final old = DateTime.now().subtract(const Duration(days: 3));
+    Future<File> makeFile(String relative, {bool stale = true}) async {
+      final file = File(p.join(baseDir.path, relative));
+      await file.parent.create(recursive: true);
+      await file.writeAsString('retain bytes');
+      if (stale) await file.setLastModified(old);
+      return file;
+    }
+
+    final probe = await makeFile(StoragePathResolver.probeFileName);
+    await probe.writeAsString('probe');
+    await probe.setLastModified(old);
+    final stale = await makeFile(
+      '.bilimusic-incomplete/download-123-456-0.part',
+    );
+    final keep = [
+      await makeFile(
+        '.bilimusic-incomplete/download-123-456-1.part',
+        stale: false,
+      ),
+      await makeFile('.bilimusic-incomplete/unrelated.part'),
+      await makeFile('other/app.part'),
+      await makeFile('other/${StoragePathResolver.probeFileName}'),
+      // Old-version audio sidecars are indistinguishable from another app's.
+      await makeFile('_/some.m4a.part'),
+    ];
 
     expect(await service.purgeTempFiles(), 2);
-    expect(await probeLeftover.exists(), isFalse);
-    expect(await partLeftover.exists(), isFalse);
+    expect(await probe.exists(), isFalse);
+    expect(await stale.exists(), isFalse);
+    // A file with the legacy probe name but unrelated bytes is not ours.
+    await probe.writeAsString('other');
+    await probe.setLastModified(old);
+    expect(await service.purgeTempFiles(), 0);
+    expect(await probe.readAsString(), 'other');
+    for (final file in keep) {
+      expect(await file.readAsString(), 'retain bytes', reason: file.path);
+    }
   });
+
+  test(
+    '不跟随指向其他目录的暂存符号链接',
+    () async {
+      final elsewhere = await Directory.systemTemp.createTemp(
+        'unrelated_music',
+      );
+      addTearDown(() => elsewhere.delete(recursive: true));
+      final unrelated = File(p.join(elsewhere.path, 'download-123-456-0.part'));
+      await unrelated.writeAsString('elsewhere');
+      await unrelated.setLastModified(
+        DateTime.now().subtract(const Duration(days: 3)),
+      );
+      await Link(p.join(baseDir.path, '.bilimusic-incomplete'))
+          .create(elsewhere.path);
+
+      expect(await service.purgeTempFiles(), 0);
+      expect(await unrelated.readAsString(), 'elsewhere');
+    },
+    skip: Platform.isWindows
+        ? 'Creating symlinks requires an elevated Windows test host'
+        : false,
+  );
+}
+
+class _StreamingClient extends http.BaseClient {
+  _StreamingClient(this.chunks);
+  final Stream<List<int>> chunks;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async =>
+      http.StreamedResponse(chunks, 200, contentLength: 4);
 }

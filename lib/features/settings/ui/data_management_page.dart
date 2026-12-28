@@ -6,6 +6,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:bilimusic/app/app_providers.dart';
 import 'package:bilimusic/core/storage/cache_manager.dart';
+import 'package:bilimusic/core/network/network_config.dart';
+import 'package:bilimusic/core/storage/imported_login.dart';
 import 'package:bilimusic/core/storage/storage_path_resolver.dart';
 import 'package:bilimusic/features/auth/user_providers.dart';
 import 'package:bilimusic/features/offline/offline_providers.dart';
@@ -729,8 +731,11 @@ class _DataManagementPageState extends ConsumerState<DataManagementPage> {
         await ref.read(playlistServiceProvider).clearAllUserData();
 
         final prefs = await SharedPreferences.getInstance();
-        await prefs.remove('cookies');
-        await prefs.remove('login_time');
+        NetworkConfig.cookieJar.clear();
+        await NetworkConfig.cookieJar.save();
+        await ref.read(passportStoreProvider).clear();
+        await ref.read(userStateProvider.notifier).clear();
+        await ImportedLogin.clearForReset(prefs);
         await prefs.remove('recommendations_cache');
         await prefs.remove('guess_you_like_cache');
 

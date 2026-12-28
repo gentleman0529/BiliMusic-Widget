@@ -38,6 +38,7 @@ class PlaylistSongList extends ConsumerStatefulWidget {
   final int bookmarkIndex;
   final Future<void> Function()? onResume;
   final Function(Music) onSongTap;
+  final bool Function()? usesCurrentQueue;
   final Function(int, int)? onReorder;
   final Function(Music)? onRemove;
 
@@ -65,6 +66,7 @@ class PlaylistSongList extends ConsumerStatefulWidget {
     this.bookmarkIndex = -1,
     this.onResume,
     required this.onSongTap,
+    this.usesCurrentQueue,
     this.onReorder,
     this.onRemove,
     this.onRemoveMany,
@@ -330,7 +332,8 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
         index == widget.bookmarkIndex && widget.currentPlayingMusic == null;
     if (resume ||
         current == null ||
-        !current.sameTrackAs(widget.songs[index])) {
+        !current.sameTrackAs(widget.songs[index]) ||
+        widget.usesCurrentQueue?.call() == false) {
       await _playRow(index);
       if (!mounted) return;
     }

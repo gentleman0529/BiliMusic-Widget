@@ -120,6 +120,20 @@ void main() {
   });
 
   group('probe', () {
+    test('目录探测不能覆盖、截断或删除已有同名文件', () async {
+      final existing = File(
+        p.join(temp.path, StoragePathResolver.probeFileName),
+      );
+      await existing.writeAsString('existing contents');
+      final results = await Future.wait([
+        resolver.probe(temp.path),
+        resolver.probe(temp.path),
+      ]);
+      expect(results.every((result) => result.usable), isTrue);
+      expect(await existing.readAsString(), 'existing contents');
+      expect(temp.listSync().map((entry) => entry.path), [existing.path]);
+    });
+
     test('已存在的可写目录探测通过，且不留下探针文件', () async {
       final probe = await resolver.probe(temp.path);
       expect(probe.usable, isTrue);

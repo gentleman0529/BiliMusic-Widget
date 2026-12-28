@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -16,7 +17,7 @@ void main() {
 
   late Database db;
   late Directory baseDir;
-  late OfflineCacheService service;
+  late _ObservedCacheService service;
   late ProviderContainer container;
 
   setUp(() async {
@@ -44,7 +45,7 @@ void main() {
       ),
     );
     baseDir = await Directory.systemTemp.createTemp('offline_page_test');
-    service = OfflineCacheService();
+    service = _ObservedCacheService();
     service.overrideForTest(db: db, baseDir: baseDir.path);
     container = ProviderContainer(
       overrides: [
@@ -81,6 +82,18 @@ void main() {
     expect(find.text('刷新'), findsOneWidget);
   });
 
+  testWidgets('离线缓存页点刷新不删除其他应用的临时文件', (tester) async {
+    final foreign = File('${baseDir.path}/other-download.part');
+    await tester.runAsync(() => foreign.writeAsString('other app'));
+    await pumpPage(tester);
+    await tester.runAsync(() async {
+      await tester.tap(find.text('刷新'));
+      await service.refreshed.future.timeout(const Duration(seconds: 5));
+      expect(await foreign.readAsString(), 'other app');
+    });
+    await tester.pump();
+  });
+
   testWidgets('有离线记录时列出标题、作者与音质', (tester) async {
     await tester.runAsync(
       () => db.insert('downloads', {
@@ -104,4 +117,15 @@ void main() {
     expect(find.text('随机播放'), findsOneWidget);
     expect(find.text('清空缓存'), findsOneWidget);
   });
+}
+
+class _ObservedCacheService extends OfflineCacheService {
+  final refreshed = Completer<void>();
+
+  @override
+  Future<int> purgeMissing() async {
+    final removed = await super.purgeMissing();
+    if (!refreshed.isCompleted) refreshed.complete();
+    return removed;
+  }
 }

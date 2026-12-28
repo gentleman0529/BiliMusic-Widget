@@ -89,6 +89,7 @@ class PlaybackWidget : AppWidgetProvider() {
         private const val NEXT = "local.gentleman.bilimusic.NEXT"
         private const val CYCLE = "local.gentleman.bilimusic.CYCLE_MODE"
         private val artworkWorker = Executors.newSingleThreadExecutor()
+        private val mainHandler = Handler(Looper.getMainLooper())
         @Volatile private var pendingArt = ""
         @Volatile private var artwork: Artwork? = null
 
@@ -97,6 +98,7 @@ class PlaybackWidget : AppWidgetProvider() {
             prefs.edit().putString("title", title).putString("author", author)
                 .putString("url", url).putBoolean("playing", playing)
                 .putString("mode", mode).apply()
+            if (url.isEmpty()) artwork = null
             render(context)
             fetchCover(context)
         }
@@ -115,8 +117,15 @@ class PlaybackWidget : AppWidgetProvider() {
                     if (prefs.getString("url", "") != url) return@execute
                     val cover = readCover(url) ?: return@execute
                     if (prefs.getString("url", "") != url) return@execute
-                    artwork = Artwork(url, vinylCover(cover), coverTint(cover))
-                    render(app)
+                    val loaded = Artwork(url, vinylCover(cover), coverTint(cover))
+                    // Publish on the same thread as save()/onUpdate(). A slow render
+                    // for an old cover must not overwrite an already-cleared widget.
+                    mainHandler.post {
+                        if (prefs.getString("url", "") == url) {
+                            artwork = loaded
+                            render(app)
+                        }
+                    }
                 } finally {
                     if (pendingArt == url) pendingArt = ""
                 }

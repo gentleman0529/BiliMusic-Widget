@@ -98,6 +98,22 @@ class _Api extends ApiService {
   }
 }
 
+class _Roam extends RoamingService {
+  _Roam(PlaylistService lists)
+    : super(client: BiliClient(), playlistService: lists);
+  final requested = Completer<void>();
+  final gate = Completer<List<Music>>();
+  @override
+  Future<List<Music>> fetchBatch({
+    required Music seed,
+    required RoamStyle style,
+    int size = 3,
+  }) {
+    if (!requested.isCompleted) requested.complete();
+    return gate.future;
+  }
+}
+
 Music _music(int i, {String? id}) => Music(
   id: id ?? 'BV$i',
   cid: '$i',
@@ -119,6 +135,7 @@ void main() {
   late PlaylistService lists;
   late _Api api;
   late _Audio audio;
+  late _Roam roam;
   late PlayerCoordinator player;
   late NotificationService notifications;
   final songs = [_music(1), _music(2, id: 'BV1'), _music(3)];
@@ -136,12 +153,17 @@ void main() {
       playlistService: lists,
       notificationService: notifications,
       apiService: api,
-      roamingService: RoamingService(
-        client: BiliClient(),
-        playlistService: lists,
-      ),
+      roamingService: roam = _Roam(lists),
     );
     await player.initialize();
+  }
+
+  Future<void> waitFor(bool Function() ready) async {
+    await Future.doWhile(() async {
+      if (ready()) return false;
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      return true;
+    }).timeout(const Duration(seconds: 4));
   }
 
   Future<void> restart() async {
@@ -357,6 +379,157 @@ void main() {
     await player.resume();
     expect(audio.starts.single, ('BV1_1', offset));
   });
+
+  test('清空队列或移除最后一首均清除系统媒体信息，停止本身不清除', () async {
+    await player.playPlaylist(songs);
+    expect(notifications.lastMediaItem?.title, songs.first.title);
+    await player.stop();
+    expect(notifications.lastMediaItem?.title, songs.first.title);
+    await player.clearPlaylist();
+    expect(notifications.lastMediaItem, isNull);
+    expect(notifications.lastPlaybackState?.playing, isFalse);
+    expect(notifications.lastPlaybackState?.controls, isEmpty);
+    // 模拟来自已停止音源的迟到位置回调。
+    audio.onPositionChanged?.call(const Duration(seconds: 5));
+    expect(notifications.lastMediaItem, isNull);
+    expect(notifications.lastPlaybackState?.updatePosition, Duration.zero);
+    await player.playPlaylist([songs.last]);
+    expect(notifications.lastMediaItem?.title, songs.last.title);
+    await player.removeFromPlaylist(songs.last);
+    expect(notifications.lastMediaItem, isNull);
+    expect(notifications.lastPlaybackState?.playing, isFalse);
+  });
+
+  test('切歌取流时旧曲仍装载，通知栏暂停后不得再播放，进度不串到新曲', () async {
+    await player.playPlaylist(songs);
+    await player.seek(offset);
+    final gate = api.waitForStream = Completer<void>();
+    final switching = player.playAtIndex(1);
+    expect(audio.hasActiveSource, isTrue);
+    expect(api.requests.last, songs[1].key);
+    await AudioHandlerConnector(player, lists).pause();
+    gate.complete();
+    await switching;
+    expect(audio.starts, [(songs[0].key, Duration.zero)]);
+    expect(player.playerState.value, isA<PlayerPaused>());
+    expect(player.currentMusic?.key, songs[1].key);
+    expect(player.position.value, Duration.zero);
+    await restart();
+    expect(player.currentMusic?.key, songs[1].key);
+    await player.resume();
+    expect(audio.starts.single, (songs[1].key, Duration.zero));
+  });
+
+  test('新歌单取流失败，重开能显示并重试选中的歌，不改旧歌单进度', () async {
+    final first = (await lists.createPlaylist(name: 'A')).id;
+    final second = (await lists.createPlaylist(name: 'B')).id;
+    final a = [songs[0], songs[1]], b = [songs[2], _music(4)];
+    await lists.addSongsToPlaylist(first, a);
+    await lists.addSongsToPlaylist(second, b);
+    await player.playPlaylist(a, playlistId: first);
+    await player.seek(offset);
+    api.fail = true;
+    await player.playPlaylist(b, playlistId: second, startWith: b.last);
+    expect(player.playerState.value, isA<PlayerPaused>());
+    await restart();
+    expect(player.playlist.value.map((m) => m.key), b.map((m) => m.key));
+    expect(player.currentMusic?.key, b.last.key);
+    expect(lists.bookmarks.forPlaylist(first)?.position, offset);
+    expect(lists.playHistorySnapshot.map((m) => m.key), [a.first.key]);
+    expect(audio.starts, isEmpty);
+    await player.resume();
+    expect(audio.starts.single, (b.last.key, Duration.zero));
+  });
+
+  test('离线取流尚未返回就关闭任务，重开仍显示新歌单实际点选的曲目', () async {
+    await player.playPlaylist(songs);
+    final selected = _music(5);
+    final gate = api.waitForStream = Completer<void>();
+    final loading = player.playPlaylist([
+      _music(4),
+      selected,
+    ], startWith: selected);
+    await waitFor(() => api.requests.contains(selected.key));
+    await restart();
+    gate.complete();
+    await loading;
+    expect(player.playerState.value, isA<PlayerPaused>());
+    expect(player.currentMusic?.key, selected.key);
+    expect(api.requests, isEmpty);
+    expect(lists.playHistorySnapshot.map((m) => m.key), [songs[0].key]);
+  });
+
+  test('重开后点上一首：先倒回开头，不 seek 空播放器，再点确实切到上一首', () async {
+    await player.playPlaylist(songs, startWith: songs[1]);
+    await player.seek(offset);
+    await restart();
+    final handler = AudioHandlerConnector(player, lists);
+    await handler.skipToPrevious();
+    await waitFor(() => lists.bookmarks.current?.position == Duration.zero);
+    expect(audio.starts, isEmpty);
+    expect(player.currentIndex, 1);
+    expect(player.position.value, Duration.zero);
+    expect(lists.bookmarks.current?.position, Duration.zero);
+    await handler.skipToPrevious();
+    await waitFor(() => lists.playHistorySnapshot.first.key == songs[0].key);
+    expect(audio.starts.single, (songs[0].key, Duration.zero));
+  });
+
+  test('随机模式重开后按上一首，按已播放历史回退，不虚构前驱', () async {
+    await player.playPlaylist(songs);
+    player.setPlayMode(PlayMode.shuffle);
+    await player.playAtIndex(1);
+    await player.seek(offset);
+    await restart();
+    expect(player.playMode.value, PlayMode.shuffle);
+    await AudioHandlerConnector(player, lists).skipToPrevious();
+    await waitFor(() => lists.playHistorySnapshot.first.key == songs.first.key);
+    expect(audio.starts.single, (songs.first.key, Duration.zero));
+  });
+
+  test('漫游推荐延迟返回，正常歌单及其持久化队列不被追加', () async {
+    await player.applyRoamPlaylist(
+      songs: songs,
+      style: RoamStyle.similar,
+      seeds: [songs.first],
+    );
+    await player.playAtIndex(2);
+    await roam.requested.future.timeout(const Duration(seconds: 3));
+    final normal = [_music(8), _music(9)];
+    await player.playPlaylist(normal, startWith: normal[1]);
+    roam.gate.complete([_music(11)]);
+    await pumpEventQueue();
+    expect(player.isRoaming, isFalse);
+    expect(player.playlist.value.map((m) => m.key), normal.map((m) => m.key));
+    await restart();
+    expect(player.playlist.value.map((m) => m.key), normal.map((m) => m.key));
+    expect(player.currentMusic?.key, normal[1].key);
+  });
+
+  for (final mode in PlayMode.values) {
+    test('下一首播放：从当前曲目前移到队尾，实际下一首与界面一致（${mode.name}）', () async {
+      await player.playPlaylist(songs, startWith: songs.last);
+      player.setPlayMode(mode);
+      await player.playNextFromIndex(songs.first);
+      expect(player.currentMusic?.key, songs.last.key);
+      expect(player.playlist.value.map((m) => m.key), [
+        songs[1].key,
+        songs[2].key,
+        songs[0].key,
+      ]);
+      expect(audio.starts, [(songs.last.key, Duration.zero)]);
+      final next = lists.getNextIndex(mode);
+      expect(next, 2);
+      expect(lists.getNextIndex(mode), next);
+      await AudioHandlerConnector(player, lists).skipToNext();
+      await waitFor(
+        () => lists.playHistorySnapshot.first.key == songs.first.key,
+      );
+      expect(player.currentMusic?.key, songs.first.key);
+      expect(audio.starts.last, (songs.first.key, Duration.zero));
+      expect(player.playMode.value, mode);
+    });
+  }
 
   test('临时插播只更新底栏，不覆盖歌单断点，回到歌单能接着听', () async {
     final id = (await lists.createPlaylist(name: '仅两首')).id;

@@ -47,6 +47,11 @@ class _Lists extends PlaylistService {
 
 class _Player implements PlayerCoordinator {
   int resumes = 0;
+  bool sameSource = false;
+
+  @override
+  bool usesPlaylist(List<Music> songs, {String? playlistId}) => sameSource;
+
   final calls = <(String?, int?, Duration?)>[];
 
   @override
@@ -57,8 +62,13 @@ class _Player implements PlayerCoordinator {
     List<Music> songs, {
     String? playlistId,
     PlaybackBookmark? resumeFrom,
+    Music? startWith,
   }) async {
-    calls.add((playlistId, resumeFrom?.findIn(songs), resumeFrom?.position));
+    calls.add((
+      playlistId,
+      startWith == null ? resumeFrom?.findIn(songs) : songs.indexOf(startWith),
+      resumeFrom?.position,
+    ));
   }
 
   @override
@@ -93,6 +103,7 @@ void main() {
     bool deleted = false,
     bool movedToEnd = false,
     bool playing = false,
+    int currentTrack = 37,
   }) async {
     SharedPreferences.setMockInitialValues({});
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -120,7 +131,7 @@ void main() {
           playlistServiceProvider.overrideWithValue(_Lists(tracks, mark)),
           playerCoordinatorProvider.overrideWithValue(player),
           dualAudioServiceProvider.overrideWithValue(audio),
-          currentMusicProvider.overrideWithValue(songs[37]),
+          currentMusicProvider.overrideWithValue(songs[currentTrack]),
         ],
         child: MaterialApp(
           theme: ThemeRegistry.defaultTheme.light(),
@@ -159,6 +170,31 @@ void main() {
       ('favorites', 37, mark.position),
       ('favorites', null, null),
     ]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('点击普通曲目的播放入口，将显示的整张歌单和选中曲目交给播放器', (tester) async {
+    await pumpPage(tester);
+    final row = find.byWidgetPredicate(
+      (w) => w is PlaylistTrackRow && w.index == 0,
+    );
+    await tester.ensureVisible(row);
+    await tester.tap(find.descendant(of: row, matching: find.text('01')));
+    expect(player.calls, [('favorites', 0, null)]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('点击跨歌单同一首的详情入口，仍接管当前所看的歌单', (tester) async {
+    await pumpPage(tester, playing: true, currentTrack: 0, landscape: true);
+    final row = find.byWidgetPredicate(
+      (w) => w is PlaylistTrackRow && w.index == 0,
+    );
+    await tester.ensureVisible(row);
+    await tester.tap(find.descendant(of: row, matching: find.text('曲目 1')));
+    await tester.pump();
+    expect(ShellPageManager.instance.currentPage, ShellPage.detail);
+    ShellPageManager.instance.pop();
+    expect(player.calls, [('favorites', 0, null)]);
     expect(tester.takeException(), isNull);
   });
 

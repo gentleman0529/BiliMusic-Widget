@@ -15,6 +15,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:bilimusic/core/storage/database.dart';
+import 'package:bilimusic/core/storage/import_journal.dart';
+import 'package:bilimusic/core/storage/imported_login.dart';
 import 'package:bilimusic/app/app_providers.dart';
 import 'package:bilimusic/features/player/logic/audio_handler.dart';
 
@@ -157,6 +159,10 @@ Future<void> _resolveDatabasePlacementIfNeeded() async {
 /// [ohos] 为 true 时 libmpv 走 `mpv_audio_kit_ohos` 的引导（上游没有 ohos
 /// 分支），其余插件（存储 / 数据库 / 媒体会话）走同一条路。
 Future<void> _bootstrapApp({bool ohos = false}) async {
+  // Only opens the database when an earlier import was interrupted.
+  final prefs = await SharedPreferences.getInstance();
+  await ImportJournal.recover(prefs);
+  await ImportedLogin.activate(prefs);
   startupStage = 'network-start';
   debugPrint('[BiliMusic/startup] _bootstrapApp begin (ohos=$ohos)');
 

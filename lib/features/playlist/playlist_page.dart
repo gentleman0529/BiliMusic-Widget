@@ -397,7 +397,11 @@ class _PlaylistPageState extends ConsumerState<PlaylistPage> {
   /// 播放歌曲
   Future<void> _playSong(Music music) async {
     final coordinator = ref.read(playerCoordinatorProvider);
-    await coordinator.playFromPlaylist(music, playlistId: _sourceId);
+    await coordinator.playPlaylist(
+      _songs,
+      playlistId: _sourceId,
+      startWith: music,
+    );
   }
 
   /// 从歌单移除单首歌曲

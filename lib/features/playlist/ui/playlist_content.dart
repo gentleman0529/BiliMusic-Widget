@@ -129,6 +129,15 @@ class PlaylistContent extends ConsumerWidget {
                   bookmarkIndex: index,
                   onResume: index >= 0 ? resume : null,
                   onSongTap: onSongTap,
+                  usesCurrentQueue: () => ref
+                      .read(playerCoordinatorProvider)
+                      .usesPlaylist(
+                        songs,
+                        playlistId:
+                            playlistId == 'queue' || playlistId == 'history'
+                            ? null
+                            : playlistId,
+                      ),
                   isEditable: playlistId != null,
                   onRemove: playlistId != null ? onRemoveSong : null,
                   onRemoveMany: playlistId != null ? onRemoveMany : null,

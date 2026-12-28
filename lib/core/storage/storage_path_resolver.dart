@@ -118,9 +118,25 @@ class StorageRootDecision {
 class StoragePathResolver {
   const StoragePathResolver();
 
-  /// 探针文件名。写完立刻删掉；万一进程在探测中途被杀，会留在目录里，
-  /// 由离线缓存的 `purgeTempFiles()` 顺手清理。
+  /// 首选探针文件名。如果已被占用就换名，只清理由本次探测新建的文件。
   static const String probeFileName = '.bilimusic_write_probe';
+  static int _probeSequence = 0;
+
+  Future<File> _newProbe(String target) async {
+    var name = probeFileName;
+    while (true) {
+      final file = File(p.join(target, name));
+      try {
+        await file.create(exclusive: true);
+        return file;
+      } on PathExistsException {
+        // 可能是旧探针、用户的文件，或同时运行的另一实例，改用新名字。
+        name =
+            '$probeFileName-$pid-${DateTime.now().microsecondsSinceEpoch}-'
+            '${_probeSequence++}';
+      }
+    }
+  }
 
   /// 归一化：去首尾空白、折叠 `.` / `..`、统一分隔符、去掉末尾多余的分隔符。
   ///
@@ -245,9 +261,12 @@ class StoragePathResolver {
       // 实写探针：Android 上 SAF 反解出来的绝对路径可能「看着像路径、
       // 写下去被拒」，只有真的写一次才能定论，不能靠权限状态推断。
       try {
-        final probeFile = File(p.join(target, probeFileName));
-        await probeFile.writeAsString('probe', flush: true);
-        await probeFile.delete();
+        final probeFile = await _newProbe(target);
+        try {
+          await probeFile.writeAsString('probe', flush: true);
+        } finally {
+          await probeFile.delete();
+        }
       } catch (e) {
         return StorageRootProbe(
           path: target,

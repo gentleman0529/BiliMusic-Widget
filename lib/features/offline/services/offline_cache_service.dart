@@ -48,6 +48,15 @@ class OfflineCacheService extends ChangeNotifier {
 
   static const String KEY_BASE_DIR = 'offline_base_dir';
 
+  // 用户可能把共享音乐目录设为根，绝不能用 .part 后缀判断文件归属。
+  // 独立的暂存子目录仍在目标卷上，写完后可以原子改名。
+  static const _stagingDirName = '.bilimusic-incomplete';
+  static final _stagingName = RegExp(r'^download-[0-9]+-[0-9]+-[0-9]+\.part$');
+  static const _staleAfter = Duration(days: 1);
+  static int _stagingSequence = 0;
+  // Provider 重建时，前后两个服务实例也要识别同一批活跃下载。
+  static final _activeStages = <String>{};
+
   /// 默认子目录名（桌面端 / 兜底）
   static const String DEFAULT_DIR_NAME = 'offline_music';
 
@@ -425,9 +434,7 @@ class OfflineCacheService extends ChangeNotifier {
     }
 
     final finalPath = await _allocatePath(dir, music, cid);
-    // 先写 .part 再改名：中途失败/取消不会留下"看起来完整"的残缺文件。
-    final tempPath = '$finalPath.part';
-    final tempFile = File(tempPath);
+    File? stagingFile;
     final key = '${music.id}_$cid';
     // 同一首曲子的下载只允许跑一个：否则两个流会争抢同一个目标路径，
     // 第二个被改名成 "(1).m4a" 而表里只留一条记录，磁盘上多一个孤儿文件。
@@ -456,6 +463,8 @@ class OfflineCacheService extends ChangeNotifier {
       }
 
       final total = response.contentLength ?? 0;
+      final tempFile = await _createStagingFile(dir);
+      stagingFile = tempFile;
       final sink = tempFile.openWrite();
       var received = 0;
       try {
@@ -485,6 +494,8 @@ class OfflineCacheService extends ChangeNotifier {
         target = _withSuffix(finalPath, index++);
       }
       final file = await tempFile.rename(target);
+      _activeStages.remove(tempFile.path);
+      stagingFile = null; // 原子移动后，不再删除原来路径下的任何文件。
 
       // 重下（常见于"换到更高音质"）时，旧文件会在目标名上被让位成 "(1).m4a"，
       // 表的记录又指向新文件——不删旧的就是一个永远查不到的孤儿文件。
@@ -508,11 +519,6 @@ class OfflineCacheService extends ChangeNotifier {
       notifyListeners();
       return track;
     } catch (e) {
-      if (await tempFile.exists()) {
-        try {
-          await tempFile.delete();
-        } catch (_) {}
-      }
       _progress.remove(key);
       _broadcastProgress();
       notifyListeners();
@@ -520,6 +526,42 @@ class OfflineCacheService extends ChangeNotifier {
         debugPrint('[OfflineCache] 已取消 $key');
       }
       rethrow;
+    } finally {
+      if (stagingFile != null) {
+        try {
+          await stagingFile.delete();
+        } on FileSystemException catch (e) {
+          debugPrint('[OfflineCache] 清理下载临时文件失败: $e');
+        } finally {
+          _activeStages.remove(stagingFile.path);
+        }
+      }
+    }
+  }
+
+  Future<File> _createStagingFile(Directory root) async {
+    final dir = Directory(p.join(root.absolute.path, _stagingDirName));
+    await dir.create();
+    if (await FileSystemEntity.type(dir.path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      throw FileSystemException('离线下载临时目录不可用', dir.path);
+    }
+    // 仅使用排他创建成功的文件；已有同名文件不能被截断，也不能在失败时被删。
+    while (true) {
+      final name =
+          'download-$pid-${DateTime.now().microsecondsSinceEpoch}-'
+          '${_stagingSequence++}.part';
+      final file = File(p.join(dir.path, name));
+      _activeStages.add(file.path);
+      try {
+        await file.create(exclusive: true);
+        return file;
+      } on PathExistsException {
+        _activeStages.remove(file.path);
+      } catch (_) {
+        _activeStages.remove(file.path);
+        rethrow;
+      }
     }
   }
 
@@ -673,7 +715,7 @@ class OfflineCacheService extends ChangeNotifier {
   }
 
   /// 清理"记录还在但文件已不在"的悬挂条目（用户手动删文件后调用），
-  /// 并顺手清掉上次进程异常退出留下的 `*.part` 半成品。
+  /// 并清理本应用专用暂存区里已过期的下载残片。
   Future<int> purgeMissing() async {
     await initialize();
     var removed = 0;
@@ -695,36 +737,56 @@ class OfflineCacheService extends ChangeNotifier {
     return removed;
   }
 
-  /// 清掉离线目录里遗留的临时残片：下载中途崩溃/被杀留下的 `*.part`，
-  /// 以及目录探测中途被杀留下的写探针文件。
-  ///
-  /// 目录不可用时直接返回 0（没什么可清的，也不该在这里抛异常打断清理流程）。
+  /// 只清理应用自己的过期残片；用户选择的共享目录里不能按后缀推断所有权。
+  /// 旧版写在音乐文件旁的 .part 无法与第三方文件区分，宁可保留。
   Future<int> purgeTempFiles() async {
     await initialize();
     final base = _baseDir;
     if (base == null) return 0;
-    final dir = Directory(base);
-    if (!await dir.exists()) return 0;
+    final root = Directory(base).absolute;
+    final cutoff = DateTime.now().subtract(_staleAfter);
     var removed = 0;
+
+    Future<void> deleteIfStale(File file, {bool probe = false}) async {
+      try {
+        if (_activeStages.contains(file.path)) return;
+        if (await FileSystemEntity.type(file.path, followLinks: false) !=
+            FileSystemEntityType.file) {
+          return;
+        }
+        if (!(await file.lastModified()).isBefore(cutoff)) return;
+        if (probe &&
+            (await file.length() != 5 ||
+                String.fromCharCodes(await file.readAsBytes()) != 'probe')) {
+          return;
+        }
+        if (_activeStages.contains(file.path)) return;
+        await file.delete();
+        removed++;
+      } on FileSystemException catch (e) {
+        debugPrint('[OfflineCache] 清理残留失败 ${file.path}: $e');
+      }
+    }
+
+    // 写探针只会放在用户选定的根目录，无需遍历其他目录。
+    await deleteIfStale(
+      File(p.join(root.path, StoragePathResolver.probeFileName)),
+      probe: true,
+    );
+    final dir = Directory(p.join(root.path, _stagingDirName));
     try {
-      await for (final entity in dir.list(
-        recursive: true,
-        followLinks: false,
-      )) {
-        if (entity is! File) continue;
-        final name = p.basename(entity.path);
-        final isLeftover =
-            name.endsWith('.part') || name == StoragePathResolver.probeFileName;
-        if (!isLeftover) continue;
-        try {
-          await entity.delete();
-          removed++;
-        } catch (e) {
-          debugPrint('[OfflineCache] 清理残留失败 ${entity.path}: $e');
+      // 不跟随符号链接，不扫描任何无关子目录。
+      if (await FileSystemEntity.type(dir.path, followLinks: false) !=
+          FileSystemEntityType.directory) {
+        return removed;
+      }
+      await for (final entry in dir.list(followLinks: false)) {
+        if (entry is File && _stagingName.hasMatch(p.basename(entry.path))) {
+          await deleteIfStale(entry);
         }
       }
-    } catch (e) {
-      debugPrint('[OfflineCache] 扫描离线目录失败: $e');
+    } on FileSystemException catch (e) {
+      debugPrint('[OfflineCache] 扫描临时目录失败: $e');
     }
     return removed;
   }
