@@ -1,7 +1,11 @@
 <div align="center">
   <img src="./assets/ic_launcher.png" alt="BiliMusic logo" width="120" />
 
-  # BiliMusic
+  # BiliMusic 组件版
+
+  **[下载安卓 ARM64 安装包 · 1.12.1（374）](https://github.com/gentleman0529/BiliMusic-Widget/releases/download/widget-1.12.1-374/BiliMusic-Widget-1.12.1-374-arm64-v8a.apk)** · [更新说明与校验值](https://github.com/gentleman0529/BiliMusic-Widget/releases/tag/widget-1.12.1-374)
+
+  支持从同签名组件版 373 覆盖升级。建议先导出曲库。安装后，可在桌面添加 4×2「BiliMusic 唱片」。
 
   <p><strong>刷 B 站的音乐，值得一个正经的播放器。</strong></p>
   <p>基于 Flutter 的 B 站音乐播放器 · 跨平台 · GUI/TUI/Vela/Extension · 漫游发现 · 歌曲评论</p>
