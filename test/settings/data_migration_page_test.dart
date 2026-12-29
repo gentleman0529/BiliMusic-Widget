@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:bilimusic/features/playlist/playlist_service.dart';
 import 'package:bilimusic/features/settings/logic/data_migration_helper.dart';
 import 'package:bilimusic/features/settings/ui/data_migration_page.dart';
+import 'package:bilimusic/features/settings/ui/backup_import_dialog.dart';
 
 class _Fixture extends DataMigrationHelper {
   _Fixture() : super(playlistService: PlaylistService());
@@ -53,29 +54,31 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 600));
     expect(find.text('导入预览'), findsOneWidget);
-    expect(find.text('歌单 0 个 · 收藏 1 首'), findsOneWidget);
+    expect(find.text('歌单 0 个'), findsOneWidget);
     expect(find.textContaining('2026-12-25'), findsOneWidget);
     expect(find.text('同时覆盖登录状态'), findsNothing);
-    await tester.tap(find.text('覆盖本机数据'));
+    await tester.tap(find.text('覆盖'));
     await tester.pumpAndSettleBounded();
     expect(find.text('确认覆盖'), findsOneWidget);
     final account = tester.widget<CheckboxListTile>(
-      find.byType(CheckboxListTile),
+      find.descendant(
+        of: find.byType(BackupImportDialog),
+        matching: find.byType(CheckboxListTile),
+      ),
     );
     expect(account.value, false);
-    expect(find.textContaining('将退出本机账号'), findsOneWidget);
+    expect(find.textContaining('同时退出本机账号'), findsOneWidget);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettleBounded();
     expect(helper.calls, isEmpty);
     await tester.ensureVisible(button);
     await tester.tap(button);
     await tester.pumpAndSettleBounded();
-    await tester.tap(find.text('合并曲库'));
+    await tester.tap(find.text('确认合并'));
     await tester.pumpAndSettleBounded();
     expect(helper.calls, [(BackupImportMode.merge, false)]);
-    expect(find.text('导入成功'), findsOneWidget);
-    await tester.tap(find.text('稍后重启'));
-    await tester.pumpAndSettleBounded();
+    expect(find.textContaining('曲库已合并'), findsOneWidget);
+    expect(find.text('立即重启'), findsNothing);
   });
 }
 

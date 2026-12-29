@@ -92,6 +92,7 @@ void main() {
         'settings': {'theme': 'alien'},
       },
       {...incoming}..remove('favorites'),
+      {...incoming, 'playlist_songs_$localId': '[]'},
       {...incoming, 'favorites': '[{"id":""}]'},
       {...incoming, 'favorites': '{broken'},
       {
@@ -109,6 +110,55 @@ void main() {
     }
     await expectOriginal(await reopen());
   });
+  test('默认导出不含账号，手动选择后登录状态和同步记录一起切换', () async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('fav_import_records', '[]');
+    final redacted = await helper.buildExportData();
+    final full = await helper.buildExportData(includeLogin: true);
+    for (final key in [
+      'cookies',
+      'login_time',
+      'refresh_token',
+      'fav_import_records',
+    ]) {
+      expect(redacted.containsKey(key), isFalse, reason: key);
+      expect(full[key], isNotNull, reason: key);
+    }
+    await prefs.setString('cookies', '{"SESSDATA":"second"}');
+    await prefs.setString('fav_import_records', 'second-record');
+    await prefs.setString('recommendations_cache', 'old');
+    await helper.restore(full, mode: BackupImportMode.replace);
+    await ImportedLogin.activate(prefs);
+    expect(prefs.getString('fav_import_records'), 'second-record');
+    await helper.restore(
+      full,
+      mode: BackupImportMode.replace,
+      importLogin: true,
+    );
+    expect(prefs.getString('cookies'), contains('second'));
+    expect(prefs.getString('fav_import_records'), 'second-record');
+    await ImportedLogin.activate(prefs);
+    expect(prefs.getString('cookies'), contains('local'));
+    expect(prefs.getString('fav_import_records'), '[]');
+    expect(prefs.containsKey('recommendations_cache'), isFalse);
+    expect(prefs.containsKey('cached_user_info'), isFalse);
+  });
+
+  test('更高数据版本只允许合并，不能切换账号或覆盖曲库', () async {
+    incoming['settings'] = {'version_code': 999999};
+    await expectLater(
+      helper.restore(incoming, mode: BackupImportMode.replace),
+      throwsA(isA<DataMigrationFormatException>()),
+    );
+    await expectLater(
+      helper.restore(incoming, importLogin: true),
+      throwsA(isA<DataMigrationFormatException>()),
+    );
+    await expectOriginal(service);
+    await helper.restore(incoming);
+    expect(service.favoritesSnapshot.map((m) => m.id), ['local', 'other']);
+  });
+
   test('default merge is idempotent and preserves local metadata, login and position', () async {
     await helper.restore(incoming);
     await helper.restore(incoming);

@@ -726,16 +726,24 @@ class _DataManagementPageState extends ConsumerState<DataManagementPage> {
       },
     );
 
-    if (confirm == true) {
+    if (confirm == true && mounted) {
       try {
-        await ref.read(playlistServiceProvider).clearAllUserData();
+        final player = ref.read(playerCoordinatorProvider);
+        final service = ref.read(playlistServiceProvider);
+        final store = ref.read(passportStoreProvider);
+        final user = ref.read(userStateProvider.notifier);
+        player.stopRoam();
+        await player.stop();
+        await service.clearAllUserData();
+        player.restoreSavedPlayback();
 
         final prefs = await SharedPreferences.getInstance();
         NetworkConfig.cookieJar.clear();
         await NetworkConfig.cookieJar.save();
-        await ref.read(passportStoreProvider).clear();
-        await ref.read(userStateProvider.notifier).clear();
+        await store.clear();
+        await user.clear();
         await ImportedLogin.clearForReset(prefs);
+        if (mounted) ref.invalidate(favSyncManagerProvider);
         await prefs.remove('recommendations_cache');
         await prefs.remove('guess_you_like_cache');
 
@@ -744,7 +752,7 @@ class _DataManagementPageState extends ConsumerState<DataManagementPage> {
         // 只清磁盘层即可：这里马上要重启进程，内存层随进程一起没了。
         await lyricsCacheManager.emptyCache();
         // 离线缓存是用户主动下载的文件，清理时一并删掉（上面已明示）。
-        await ref.read(offlineCacheServiceProvider).clearAll();
+        await _offlineService.clearAll();
 
         await Restart.restartApp(mode: RestartMode.process);
       } catch (e) {

@@ -47,6 +47,7 @@ class _Lists extends PlaylistService {
 
 class _Player implements PlayerCoordinator {
   int resumes = 0;
+  bool fail = false;
   bool sameSource = false;
 
   @override
@@ -63,7 +64,9 @@ class _Player implements PlayerCoordinator {
     String? playlistId,
     PlaybackBookmark? resumeFrom,
     Music? startWith,
+    VoidCallback? onFailure,
   }) async {
+    if (fail) onFailure?.call();
     calls.add((
       playlistId,
       startWith == null ? resumeFrom?.findIn(songs) : songs.indexOf(startWith),
@@ -148,6 +151,24 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
+  }
+
+  for (final action in ['播放全部', '继续播放', '曲目 2']) {
+    testWidgets('歌单 $action 取流失败有提示，留在当前页面', (tester) async {
+      await pumpPage(tester);
+      player.fail = true;
+      await tester.tap(find.text(action));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('暂时无法播放，请检查网络后重试'), findsOneWidget);
+      expect(ShellPageManager.instance.currentPage, ShellPage.playlist);
+      if (action == '曲目 2') {
+        expect(player.calls.single.$2, 1);
+      } else {
+        expect(player.calls.single.$2, action == '继续播放' ? 37 : null);
+      }
+      expect(tester.takeException(), isNull);
+    });
   }
 
   testWidgets('重开歌单：底栏直接续播，歌单续播与播放全部分别发出不同请求', (tester) async {

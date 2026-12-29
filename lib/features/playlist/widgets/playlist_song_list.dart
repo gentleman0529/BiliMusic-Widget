@@ -327,15 +327,19 @@ class _PlaylistSongListState extends ConsumerState<PlaylistSongList> {
   }
 
   Future<void> _openTrackDetail(int index) async {
+    final target = widget.songs[index];
     final current = ref.read(currentMusicProvider);
     final resume =
         index == widget.bookmarkIndex && widget.currentPlayingMusic == null;
     if (resume ||
         current == null ||
-        !current.sameTrackAs(widget.songs[index]) ||
+        !current.sameTrackAs(target) ||
         widget.usesCurrentQueue?.call() == false) {
       await _playRow(index);
-      if (!mounted) return;
+      if (!mounted ||
+          ref.read(currentMusicProvider)?.sameTrackAs(target) != true) {
+        return;
+      }
     }
     ShellPageManager.instance.goToDetail();
   }

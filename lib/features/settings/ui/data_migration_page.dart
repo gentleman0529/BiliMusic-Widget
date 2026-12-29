@@ -6,6 +6,7 @@ import 'package:restart_app/restart_app.dart';
 
 import '../../../app/app_providers.dart';
 import '../logic/data_migration_helper.dart';
+import 'backup_import_dialog.dart';
 
 final dataMigrationHelperProvider = Provider<DataMigrationHelper>(
   (ref) =>
@@ -22,6 +23,7 @@ class DataMigrationPage extends ConsumerStatefulWidget {
 class _DataMigrationPageState extends ConsumerState<DataMigrationPage> {
   late final DataMigrationHelper _helper;
 
+  bool _includeLogin = false;
   bool _isExporting = false;
   bool _isImporting = false;
   String _statusMessage = '';
@@ -67,7 +69,7 @@ class _DataMigrationPageState extends ConsumerState<DataMigrationPage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text(
-                        '迁移的数据包括：',
+                        '可迁移的数据',
                         style: TextStyle(fontWeight: FontWeight.bold),
                       ),
                       const SizedBox(height: 8),
@@ -76,11 +78,11 @@ class _DataMigrationPageState extends ConsumerState<DataMigrationPage> {
                       const BulletPoint(text: '用户创建的播放列表与自定义标签'),
                       const BulletPoint(text: '当前播放队列'),
                       const BulletPoint(text: '音量与 DSP 音效配置'),
-                      const BulletPoint(text: '口味画像（KV Cache）与收藏夹同步状态'),
-                      const BulletPoint(text: '登录 Cookie 与 refresh token'),
+                      const BulletPoint(text: '听歌偏好和续播进度'),
+                      const BulletPoint(text: '登录信息和收藏夹同步记录（可选）'),
                       const SizedBox(height: 16),
                       Text(
-                        '注意：缓存数据、离线音频不会被迁移',
+                        '缓存和离线音频不会随备份迁移。',
                         style: TextStyle(
                           color: Theme.of(context).colorScheme.error,
                           fontWeight: FontWeight.bold,
@@ -108,11 +110,23 @@ class _DataMigrationPageState extends ConsumerState<DataMigrationPage> {
                         ),
                       ),
                       const SizedBox(height: 16),
-                      const Text('将所有应用数据导出为一个文件，以便在其他设备上导入'),
+                      const Text('将数据保存为一个文件，方便换机时恢复。'),
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        title: const Text('包含登录信息和同步记录'),
+                        subtitle: const Text('勾选后备份含有账号凭据，请勿分享文件。'),
+                        value: _includeLogin,
+                        onChanged: _isExporting || _isImporting
+                            ? null
+                            : (v) => setState(() => _includeLogin = v ?? false),
+                      ),
                       const SizedBox(height: 16),
                       Center(
                         child: ElevatedButton.icon(
-                          onPressed: _isExporting ? null : _exportData,
+                          onPressed: _isExporting || _isImporting
+                              ? null
+                              : _exportData,
                           icon: const Icon(Icons.upload_file),
                           label: const Text('导出数据'),
                         ),
@@ -159,11 +173,13 @@ class _DataMigrationPageState extends ConsumerState<DataMigrationPage> {
                         ),
                       ),
                       const SizedBox(height: 16),
-                      const Text('从之前导出的数据文件导入应用数据'),
+                      const Text('选择备份后先核对歌单和收藏数量，再决定合并或覆盖。'),
                       const SizedBox(height: 16),
                       Center(
                         child: ElevatedButton.icon(
-                          onPressed: _isImporting ? null : _importData,
+                          onPressed: _isImporting || _isExporting
+                              ? null
+                              : _importData,
                           icon: const Icon(Icons.download),
                           label: const Text('导入数据'),
                         ),
@@ -209,19 +225,19 @@ class _DataMigrationPageState extends ConsumerState<DataMigrationPage> {
                       ),
                       const SizedBox(height: 8),
                       BulletPoint(
-                        text: '导入前会显示备份概况，默认合并曲库，不覆盖登录和设置',
+                        text: '默认合并，覆盖会替换本机数据。',
                         textColor: Theme.of(context)
                             .colorScheme
                             .onPrimaryContainer,
                       ),
                       BulletPoint(
-                        text: '导入完成后建议重启应用以确保所有设置生效',
+                        text: '合并后可继续听歌，覆盖设置后建议重启应用',
                         textColor: Theme.of(context)
                             .colorScheme
                             .onPrimaryContainer,
                       ),
                       BulletPoint(
-                        text: '导出的文件可能包含登录凭据，请勿公开或发送给他人',
+                        text: '请妥善保管导出的数据文件',
                         textColor: Theme.of(context)
                             .colorScheme
                             .onPrimaryContainer,
@@ -248,7 +264,7 @@ class _DataMigrationPageState extends ConsumerState<DataMigrationPage> {
     });
 
     try {
-      final path = await _helper.exportToFile();
+      final path = await _helper.exportToFile(includeLogin: _includeLogin);
       if (!mounted) return;
       setState(() {
         _isExporting = false;
@@ -278,7 +294,7 @@ class _DataMigrationPageState extends ConsumerState<DataMigrationPage> {
       }
       if (!mounted) return;
 
-      final options = await showBmDialog<({BackupImportMode mode, bool login})>(
+      final options = await showBmDialog<ImportChoice>(
         context: context,
         builder: (_) => BackupImportDialog(backup: backup),
       );
@@ -288,14 +304,31 @@ class _DataMigrationPageState extends ConsumerState<DataMigrationPage> {
         return;
       }
 
-      await _helper.restore(
-        backup.data,
-        mode: options.mode,
-        importLogin: options.login,
-      );
+      final player = options.merge ? null : ref.read(playerCoordinatorProvider);
+      if (player != null) {
+        player.stopRoam();
+        await player.stop();
+      }
+      try {
+        await _helper.restore(
+          backup.data,
+          mode: options.merge
+              ? BackupImportMode.merge
+              : BackupImportMode.replace,
+          importLogin: options.importCredentials,
+        );
+      } finally {
+        player?.restoreSavedPlayback();
+      }
       if (!mounted) return;
-      if (options.login) {
-        await Restart.restartApp(mode: RestartMode.process);
+      if (options.merge) {
+        _showMessage('曲库已合并，当前播放队列已保留');
+      } else if (options.importCredentials) {
+        try {
+          await Restart.restartApp(mode: RestartMode.process);
+        } catch (_) {
+          // 导入已提交，系统不支持重启时，保留下次启动的账号切换。
+        }
         if (mounted) _showMessage('已导入，请重新打开应用以切换登录状态');
       } else {
         await _showRestartDialog();
@@ -329,7 +362,11 @@ class _DataMigrationPageState extends ConsumerState<DataMigrationPage> {
     );
 
     if (shouldRestart == true) {
-      await Restart.restartApp(mode: RestartMode.process);
+      try {
+        await Restart.restartApp(mode: RestartMode.process);
+      } catch (_) {
+        _showMessage('导入已完成，请手动重启应用以应用设置');
+      }
     }
   }
 
@@ -339,81 +376,6 @@ class _DataMigrationPageState extends ConsumerState<DataMigrationPage> {
     messenger
       ..clearSnackBars()
       ..showSnackBar(SnackBar(content: Text(message)));
-  }
-}
-
-/// Preview is read-only. Dismissing the dialog performs no writes.
-class BackupImportDialog extends StatefulWidget {
-  const BackupImportDialog({required this.backup, super.key});
-  final PickedBackup backup;
-  @override
-  State<BackupImportDialog> createState() => _BackupImportDialogState();
-}
-
-class _BackupImportDialogState extends State<BackupImportDialog> {
-  late final preview = widget.backup.preview;
-  bool replace = false;
-  bool login = false;
-  @override
-  Widget build(BuildContext context) {
-    final library = preview.library;
-    final time = preview.exportedAt?.toLocal().toString().split('.').first;
-    final compat = widget.backup.compatibility;
-    return BmDialog(
-      title: '导入预览',
-      destructive: replace,
-      content: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text('备份时间：${time ?? '旧备份未记录'}'),
-          Text(
-            '歌单 ${library.playlists.length} 个 · 收藏 ${library.favorites?.length ?? 0} 首',
-          ),
-          if (compat.missingVersion || compat.newerThanApp)
-            const Text('备份版本与本机不同或未注明，请核对来源。'),
-          const Divider(),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('覆盖本机数据'),
-            subtitle: Text(
-              replace
-                  ? '替换曲库、设置与播放队列。'
-                  : library.canReplace
-                  ? '默认合并：只补充曲库，保留本机设置、登录和队列。'
-                  : '此备份不完整，只能合并；不会删除本机内容。',
-            ),
-            value: replace,
-            onChanged: library.canReplace
-                ? (value) => setState(() {
-                    replace = value;
-                    if (!value) login = false;
-                  })
-                : null,
-          ),
-          if (replace && widget.backup.data.containsKey('cookies'))
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('同时覆盖登录状态'),
-              subtitle: Text(
-                preview.signedIn ? '使用备份账号，导入后重新启动。' : '备份未登录；勾选将退出本机账号并重新启动。',
-              ),
-              value: login,
-              onChanged: (value) => setState(() => login = value ?? false),
-            ),
-        ],
-      ),
-      actions: [
-        BmDialogAction(label: '取消', onPressed: () => Navigator.pop(context)),
-        BmDialogAction(
-          label: replace ? '确认覆盖' : '合并曲库',
-          onPressed: () => Navigator.pop(context, (
-            mode: replace ? BackupImportMode.replace : BackupImportMode.merge,
-            login: login,
-          )),
-        ),
-      ],
-    );
   }
 }
 

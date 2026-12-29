@@ -6,6 +6,7 @@ import 'package:bilimusic/domain/playlist.dart';
 import 'package:bilimusic/app/app_providers.dart';
 import 'package:bilimusic/shared/utils/responsive.dart';
 import 'package:bilimusic/features/playlist/ui/portrait_playlist_page.dart';
+import 'package:bilimusic/features/playlist/ui/playlist_content.dart';
 import 'package:bilimusic/features/playlist/ui/landscape_playlist_page.dart';
 import 'package:bilimusic/features/player/playback_providers.dart';
 import 'package:bilimusic/features/playlist/playlist_providers.dart';
@@ -157,7 +158,15 @@ class _PlaylistPageState extends ConsumerState<PlaylistPage> {
 
   Future<void> _playAll() => ref
       .read(playerCoordinatorProvider)
-      .playPlaylist(_songs, playlistId: _sourceId);
+      .playPlaylist(
+        _songs,
+        playlistId: _sourceId,
+        onFailure: _onPlaybackFailure,
+      );
+
+  void _onPlaybackFailure() {
+    if (mounted) showPlaybackFailure(context);
+  }
 
   void _togglePlayMode() {
     final coordinator = ref.read(playerCoordinatorProvider);
@@ -401,6 +410,7 @@ class _PlaylistPageState extends ConsumerState<PlaylistPage> {
       _songs,
       playlistId: _sourceId,
       startWith: music,
+      onFailure: _onPlaybackFailure,
     );
   }
 

@@ -51,7 +51,9 @@ class LibraryBackup {
     Music song(Object? entry) {
       final json = Map<String, dynamic>.from(entry as Map);
       id(json['id']);
-      return Music.fromJson(json);
+      final track = Music.fromJson(json);
+      if (track.currentPageIndex < 0) bad('currentPageIndex');
+      return track;
     }
 
     Playlist playlist(Object? entry, {String? expectedId}) {
@@ -59,6 +61,7 @@ class LibraryBackup {
       if (expectedId != null) json['id'] ??= expectedId;
       final key = id(json['id']);
       if (expectedId != null && key != expectedId) bad('playlist_info');
+      id(json['name']);
       return Playlist.fromJson(json);
     }
 
@@ -90,6 +93,11 @@ class LibraryBackup {
       if (key.startsWith('playlist_info_')) {
         final suffix = id(key.substring('playlist_info_'.length));
         final p = checked(key, () => playlist(unpack(key), expectedId: suffix));
+        final previous = result.playlists[p.id];
+        if (previous != null &&
+            (previous.name != p.name || previous.songCount != p.songCount)) {
+          bad('歌单详情不一致');
+        }
         result.playlists.putIfAbsent(p.id, () => p);
       } else if (key.startsWith('playlist_songs_')) {
         final suffix = id(key.substring('playlist_songs_'.length));

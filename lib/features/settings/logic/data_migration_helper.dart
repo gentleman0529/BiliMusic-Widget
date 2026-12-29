@@ -92,7 +92,9 @@ class DataMigrationHelper {
   // ── 导出 ──────────────────────────────────────────────────────────────
 
   /// 组装一份完整备份。列表 / 歌单 / 队列 / 标签由 [PlaylistService] 提供。
-  Future<Map<String, dynamic>> buildExportData() async {
+  Future<Map<String, dynamic>> buildExportData({
+    bool includeLogin = false,
+  }) async {
     await playlistService.initialize();
     final prefs = await SharedPreferences.getInstance();
     final playlistData = await playlistService.exportForBackup();
@@ -102,19 +104,21 @@ class DataMigrationHelper {
       _formatVersionKey: formatVersion,
       'exported_at': DateTime.now().toIso8601String(),
       'settings': _exportSettings(prefs),
-      _cookiesKey: prefs.getString(_cookiesKey),
-      _loginTimeKey: prefs.getString(_loginTimeKey),
-      'refresh_token': prefs.getString(PassportStore.prefsKey),
+      if (includeLogin) _cookiesKey: prefs.getString(_cookiesKey),
+      if (includeLogin) _loginTimeKey: prefs.getString(_loginTimeKey),
+      if (includeLogin)
+        'refresh_token': prefs.getString(PassportStore.prefsKey),
       'player_volume': prefs.getDouble(DualAudioService.KEY_VOLUME),
       'audio_effects': prefs.getString(AudioEffectsService.prefsKey),
-      'fav_import_records': prefs.getString(FavSyncManager.prefsKey),
+      if (includeLogin)
+        'fav_import_records': prefs.getString(FavSyncManager.prefsKey),
       ...playlistData,
     };
   }
 
   /// 导出并让用户选择保存位置。取消返回 null。
-  Future<String?> exportToFile() async {
-    final data = await buildExportData();
+  Future<String?> exportToFile({bool includeLogin = false}) async {
+    final data = await buildExportData(includeLogin: includeLogin);
     final content = jsonEncode(data);
     return _saveJsonFile(
       bytes: utf8.encode(content),
@@ -162,8 +166,10 @@ class DataMigrationHelper {
     try {
       final preview = inspect(data);
       final replace = mode == BackupImportMode.replace;
-      if (replace && !preview.library.canReplace) {
-        throw const DataMigrationFormatException('旧备份缺少完整曲库，只能合并');
+      if (replace &&
+          (!preview.library.canReplace ||
+              checkCompatibility(data).newerThanApp)) {
+        throw const DataMigrationFormatException('备份不完整或来自更高版本，只能合并');
       }
       if (importLogin && (!replace || !data.containsKey(_cookiesKey))) {
         throw const DataMigrationFormatException('本次导入不能覆盖登录状态');
@@ -193,12 +199,12 @@ class DataMigrationHelper {
         if (data.containsKey('audio_effects')) {
           writes[AudioEffectsService.prefsKey] = data['audio_effects'];
         }
-        if (data.containsKey('fav_import_records')) {
-          writes[FavSyncManager.prefsKey] = data['fav_import_records'];
-        }
         if (importLogin) {
           writes[ImportedLogin.key] = ImportedLogin.stage(
-            cookies: data[_cookiesKey] as String?,
+            cookies: preview.signedIn ? data[_cookiesKey] as String? : null,
+            syncRecords: preview.signedIn
+                ? data['fav_import_records'] as String?
+                : null,
             loginTime: preview.signedIn ? data[_loginTimeKey] as String? : null,
             refreshToken: preview.signedIn
                 ? data['refresh_token'] as String?
@@ -266,6 +272,13 @@ class DataMigrationHelper {
               library.tags == null ||
               library.kv == null)) {
         throw const DataMigrationFormatException('备份缺少必要的曲库字段');
+      }
+      if (modern && version == 2) {
+        for (final p in library.playlists.values) {
+          if (p.songCount != library.songs[p.id]?.length) {
+            throw const DataMigrationFormatException('歌单曲目数量与备份记录不符，请重新导出');
+          }
+        }
       }
       final settings = data['settings'];
       if (settings != null) {

@@ -59,7 +59,7 @@ void main() {
       final helper = DataMigrationHelper(
         playlistService: _FakePlaylistService({'play_history': '[]'}),
       );
-      final data = await helper.buildExportData();
+      final data = await helper.buildExportData(includeLogin: true);
 
       expect(data['backup_format'], 'bilimusic');
       expect(data['backup_version'], 2);

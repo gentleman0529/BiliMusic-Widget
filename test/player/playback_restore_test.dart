@@ -184,6 +184,30 @@ void main() {
     await root.delete(recursive: true);
   });
 
+  test('覆盖后立即恢复底栏和通知，清空后不再从旧进度播放', () async {
+    await player.playPlaylist(songs, startWith: songs[1]);
+    await player.seek(offset);
+    final backup = await lists.exportForBackup();
+    await player.playAtIndex(2);
+    await player.stop();
+    await lists.importFromBackup(backup);
+    player.restoreSavedPlayback();
+    expect(player.currentMusic?.key, songs[1].key);
+    expect(player.position.value, offset);
+    expect(player.playerState.value, isA<PlayerPaused>());
+    expect(notifications.lastMediaItem?.title, songs[1].title);
+    expect(audio.starts, hasLength(2));
+    await player.resume();
+    expect(audio.starts.last, (songs[1].key, offset));
+    await player.stop();
+    await lists.clearAllUserData();
+    player.restoreSavedPlayback();
+    expect(player.currentMusic, isNull);
+    expect(lists.bookmarks.current, isNull);
+    await player.resume();
+    expect(audio.starts, hasLength(3));
+  });
+
   test('划走任务重开：同 BV 的分 P 随队列重排恢复，播放前不取流、不新增历史', () async {
     final id = (await lists.createPlaylist(name: '测试歌单')).id;
     await lists.addSongsToPlaylist(id, songs);

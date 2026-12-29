@@ -93,20 +93,14 @@ class PlayerCoordinator {
   final ValueNotifier<bool> roamingNotifier = ValueNotifier<bool>(false);
 
   PlayerCoordinator({
-    required DualAudioService audioService,
-    required AudioEffectsService audioEffectsService,
-    required SettingsManager settingsManager,
-    required PlaylistService playlistService,
-    required NotificationService notificationService,
-    required ApiService apiService,
-    required RoamingService roamingService,
-  }) : _audioService = audioService,
-       _audioEffectsService = audioEffectsService,
-       _settingsManager = settingsManager,
-       _playlistService = playlistService,
-       _notificationService = notificationService,
-       _apiService = apiService,
-       _roamingService = roamingService {
+    required this._audioService,
+    required this._audioEffectsService,
+    required this._settingsManager,
+    required this._playlistService,
+    required this._notificationService,
+    required this._apiService,
+    required this._roamingService,
+  }) {
     _setupEventHandlers();
   }
 
@@ -132,23 +126,7 @@ class PlayerCoordinator {
   Future<void> initialize() async {
     await _playlistService.initialize();
     _audioService.initialize();
-    final saved = _playlistService.bookmarks.current;
-    final track = currentMusic;
-    if (_playIntentEpoch == 0 && saved != null && track != null) {
-      _audioService.setPlayMode(saved.mode);
-      if (saved.mode == PlayMode.shuffle) {
-        _playlistService.restoreShuffleHistory();
-      }
-      _bookmarkedTrack = track;
-      _sourcePlaylistId = saved.playlistId;
-      _savedPosition = saved.position;
-      _audioService.restorePaused(
-        saved.position,
-        track.duration ?? Duration.zero,
-      );
-      _notificationService.updateMediaInfo(track);
-      _updateNotificationControls();
-    }
+    if (_playIntentEpoch == 0) restoreSavedPlayback();
     await _settingsManager.init();
     // 音频效果链路的启动恢复：读盘（幂等）→ 首次整包下发。从这一笔起
     // typed bundle 接管两个播放器的 mpv af 链（首笔写入即使全默认也会
@@ -159,6 +137,34 @@ class PlayerCoordinator {
     // loadfile，AO 尚未打开，属性写入会在首次开 AO 时生效，不会断音。
     await _replayAudioOutputSettings();
     debugPrint('[PlayerCoordinator] 初始化完成');
+  }
+
+  /// 冷启动和覆盖导入后共用。导入前先停止旧音源。
+  void restoreSavedPlayback() {
+    final saved = _playlistService.bookmarks.current;
+    final track = currentMusic;
+    _sourcePlaylistId = null;
+    _bookmarkedTrack = null;
+    _savedPosition = Duration.zero;
+    if (saved == null ||
+        track == null ||
+        saved.findIn(playlist.value) != currentIndex) {
+      _notificationService.clearQueue();
+      return;
+    }
+    _audioService.setPlayMode(saved.mode);
+    if (saved.mode == PlayMode.shuffle) {
+      _playlistService.restoreShuffleHistory();
+    }
+    _bookmarkedTrack = track;
+    _sourcePlaylistId = saved.playlistId;
+    _savedPosition = saved.position;
+    _audioService.restorePaused(
+      saved.position,
+      track.duration ?? Duration.zero,
+    );
+    _notificationService.updateMediaInfo(track);
+    _updateNotificationControls();
   }
 
   /// 把 SettingsManager 里的四项输出配置推给 A/B 两路播放器。
@@ -307,6 +313,7 @@ class PlayerCoordinator {
     String? playlistId,
     PlaybackBookmark? resumeFrom,
     Music? startWith,
+    VoidCallback? onFailure,
   }) async {
     assert(startWith == null || resumeFrom == null);
     if (songs.isEmpty) return;
@@ -324,7 +331,7 @@ class PlayerCoordinator {
         !isRoaming &&
         _sourcePlaylistId == playlistId &&
         currentIndex == target) {
-      if (!isPlaying) await resume();
+      if (!isPlaying) await _resume(onFailure: onFailure);
       return;
     }
     _saveBeforeLeaving(playlistId);
@@ -358,7 +365,11 @@ class PlayerCoordinator {
         await _recordTrack(selected, offset);
         if (!_isCurrentIntent(intent)) return;
       }
-      await _playCurrentTrack(existingIntent: intent, startAt: offset);
+      await _playCurrentTrack(
+        existingIntent: intent,
+        startAt: offset,
+        onFailure: onFailure,
+      );
     } finally {
       if (_pendingPlayIntent == intent) _pendingPlayIntent = null;
     }
@@ -494,6 +505,7 @@ class PlayerCoordinator {
 
   /// 播放当前曲目
   Future<void> _playCurrentTrack({
+    VoidCallback? onFailure,
     int? existingIntent,
     Duration startAt = Duration.zero,
   }) async {
@@ -586,7 +598,10 @@ class PlayerCoordinator {
         _notificationService.updateMediaInfo(music);
         _audioService.restorePaused(startAt, music.duration ?? Duration.zero);
         await _recordTrack(music, startAt);
-        if (_isCurrentIntent(intent)) _updateNotificationControls();
+        if (_isCurrentIntent(intent)) {
+          _updateNotificationControls();
+          onFailure?.call();
+        }
       }
     } finally {
       if (_pendingPlayIntent == intent) {
@@ -624,14 +639,16 @@ class PlayerCoordinator {
   }
 
   /// 恢复播放
-  Future<void> resume() async {
+  Future<void> resume() => _resume();
+
+  Future<void> _resume({VoidCallback? onFailure}) async {
     // 手动恢复播放视为用户接管，清除定时关闭的「播完暂停」等待。
     pauseAfterCurrentTrack.value = false;
     final track = currentMusic;
     if (track == null || _hasPendingPlayIntent) return;
     // 恢复出来的是 UI 快照，不能对空载 mpv 直接调用 play()。
     if (playerState.value is PlayerCompleted) {
-      await _playCurrentTrack();
+      await _playCurrentTrack(onFailure: onFailure);
       return;
     }
     if (!_audioService.hasActiveSource || playerState.value is PlayerIdle) {
@@ -641,7 +658,7 @@ class PlayerCoordinator {
       } else if (_bookmarkedTrack?.sameTrackAs(track) == true) {
         startAt = _savedPosition;
       }
-      await _playCurrentTrack(startAt: startAt);
+      await _playCurrentTrack(startAt: startAt, onFailure: onFailure);
       return;
     }
     await _audioService.resume();

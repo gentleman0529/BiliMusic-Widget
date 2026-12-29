@@ -11,6 +11,12 @@ import 'package:bilimusic/features/playlist/widgets/playlist_hero.dart';
 import 'package:bilimusic/features/playlist/widgets/playlist_resume_row.dart';
 import 'package:bilimusic/features/playlist/widgets/playlist_song_list.dart';
 import 'package:bilimusic/shared/ui/tokens/bm_tokens.dart';
+import 'package:bilimusic/shared/ui/overlay/bm_toast.dart';
+
+void showPlaybackFailure(BuildContext context) {
+  if (!context.mounted || ModalRoute.of(context)?.isCurrent == false) return;
+  showBmToast(context, '暂时无法播放，请检查网络后重试', status: BmToastStatus.error);
+}
 
 /// 歌单页共享骨架：歌单头 + 曲目卡。
 ///
@@ -103,7 +109,12 @@ class PlaylistContent extends ConsumerWidget {
             final index = mark?.findIn(songs) ?? -1;
             Future<void> resume() => ref
                 .read(playerCoordinatorProvider)
-                .playPlaylist(songs, playlistId: playlistId, resumeFrom: mark);
+                .playPlaylist(
+                  songs,
+                  playlistId: playlistId,
+                  resumeFrom: mark,
+                  onFailure: () => showPlaybackFailure(context),
+                );
 
             return SliverMainAxisGroup(
               slivers: [

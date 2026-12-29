@@ -10,7 +10,9 @@ import 'package:bilimusic/domain/play_mode.dart';
 
 import 'playback_bookmarks.dart';
 import 'library_backup.dart';
+
 import 'package:bilimusic/core/storage/import_journal.dart';
+
 import 'shuffle_session.dart';
 
 import 'package:bilimusic/domain/music.dart';
@@ -478,7 +480,9 @@ class PlaylistService {
     final old = _findQueueIndex(entries, track);
     final existing = old < 0 ? track : entries.removeAt(old);
     final next = _findQueueIndex(entries, playing) + 1;
-    final entry = existing.cid.isEmpty && track.cid.isNotEmpty ? track : existing;
+    final entry = existing.cid.isEmpty && track.cid.isNotEmpty
+        ? track
+        : existing;
     entries.insert(next, entry);
     if (old != next || !identical(entry, existing)) {
       await _rewriteCurrentPlaylistInOrder(entries, preserveSelection: true);
@@ -512,7 +516,9 @@ class PlaylistService {
   void restoreShuffleHistory() {
     final current = currentMusic;
     final history = _playHistory.value;
-    if (current == null || history.isEmpty || history.first.key != current.key) {
+    if (current == null ||
+        history.isEmpty ||
+        history.first.key != current.key) {
       return;
     }
     final queue = _currentPlaylist.value;
@@ -1357,11 +1363,11 @@ class PlaylistService {
     for (final row in playlistRows) {
       final p = _rowToPlaylist(row);
       if (p == null) continue;
-      final json = p.toJson();
-      playlistObjects.add(json);
       final id = p.id;
-      result['playlist_info_$id'] = jsonEncode(json);
       final songs = await loadPlaylistSongs(id);
+      final json = p.copyWith(songCount: songs.length).toJson();
+      playlistObjects.add(json);
+      result['playlist_info_$id'] = jsonEncode(json);
       result['playlist_songs_$id'] = _encodeMusicList(songs);
     }
     result['user_playlists_enhanced'] = jsonEncode(playlistObjects);
@@ -1390,23 +1396,38 @@ class PlaylistService {
         await txn.delete('current_track');
         for (final m in queue) {
           await txn.insert('current_track', {
-            'music_id': m.id, 'cid': m.cid, 'payload': jsonEncode(m.toJson()),
+            'music_id': m.id,
+            'cid': m.cid,
+            'payload': jsonEncode(m.toJson()),
           });
         }
       }
-      Future<void> appendTracks(String table, List<Music>? tracks, String rankKey) async {
+      Future<void> appendTracks(
+        String table,
+        List<Music>? tracks,
+        String rankKey,
+      ) async {
         if (tracks == null) return;
         if (!merge) await txn.delete(table);
-        final rows = await txn.rawQuery('SELECT MIN($rankKey) AS first FROM $table');
-        var rank = (rows.first['first'] as int? ?? (table == 'favorite' ? tracks.length : now) + 1) - 1;
+        final rows = await txn.rawQuery(
+          'SELECT MIN($rankKey) AS first FROM $table',
+        );
+        var rank =
+            (rows.first['first'] as int? ??
+                (table == 'favorite' ? tracks.length : now) + 1) -
+            1;
         for (final song in tracks) {
           final m = table == 'favorite' ? song.withFavorite(true) : song;
           await txn.insert(table, {
-            'music_id': m.id, 'cid': m.cid, 'payload': jsonEncode(m.toJson()),
-            rankKey: rank--, if (table == 'favorite') 'added_at': now,
+            'music_id': m.id,
+            'cid': m.cid,
+            'payload': jsonEncode(m.toJson()),
+            rankKey: rank--,
+            if (table == 'favorite') 'added_at': now,
           }, conflictAlgorithm: ConflictAlgorithm.ignore);
         }
       }
+
       await appendTracks('play_history', backup.history, 'played_at');
       await appendTracks('favorite', backup.favorites, 'sort_rank');
 
@@ -1415,7 +1436,8 @@ class PlaylistService {
         if (!merge) await txn.delete('custom_tag');
         for (final tag in tags.where((t) => !t.isSystem)) {
           await txn.insert('custom_tag', {
-            'id': tag.id, 'payload': jsonEncode(tag.toJson()),
+            'id': tag.id,
+            'payload': jsonEncode(tag.toJson()),
           }, conflictAlgorithm: ConflictAlgorithm.ignore);
         }
       }
@@ -1426,24 +1448,38 @@ class PlaylistService {
           await txn.insert('kv', {'k': entry.key, 'v': entry.value});
         }
       }
+      if (!merge && kv == null) {
+        if (queue != null) await txn.delete('kv', where: "k = 'resume.queue'");
+        if (backup.hasPlaylistIndex) {
+          await txn.delete('kv', where: "k GLOB 'resume.playlist.*'");
+        }
+      }
       if (!merge && backup.hasPlaylistIndex) {
         await txn.delete('playlist_song');
         await txn.delete('playlist');
       }
       for (final p in backup.playlists.values) {
-        await txn.insert('playlist', _playlistRow(p),
-            conflictAlgorithm: ConflictAlgorithm.ignore);
+        await txn.insert(
+          'playlist',
+          _playlistRow(p),
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
       }
       for (final entry in backup.songs.entries) {
         final id = entry.key;
         final rows = await txn.rawQuery(
-          'SELECT MAX(position) AS last FROM playlist_song WHERE playlist_id = ?', [id],
+          'SELECT MAX(position) AS last FROM playlist_song WHERE playlist_id = ?',
+          [id],
         );
         var pos = (rows.first['last'] as int? ?? -1) + 1;
         for (final m in entry.value) {
           await txn.insert('playlist_song', {
-            'playlist_id': id, 'music_id': m.id, 'cid': m.cid,
-            'position': pos++, 'payload': jsonEncode(m.toJson()), 'added_at': now,
+            'playlist_id': id,
+            'music_id': m.id,
+            'cid': m.cid,
+            'position': pos++,
+            'payload': jsonEncode(m.toJson()),
+            'added_at': now,
           }, conflictAlgorithm: ConflictAlgorithm.ignore);
         }
         await txn.rawUpdate(

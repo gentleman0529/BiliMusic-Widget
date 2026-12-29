@@ -90,24 +90,33 @@ void main() {
   /// 复现那条路径必须跨卷 —— 同卷走的是 `rename`，跨卷才走「拷贝 → 删源」，
   /// 而「删源」正是并发那次撞车的地方（也正是真机的形态：库在 D:，应用数据目录在 C:）。
   Future<Directory?> secondVolumeDirectory(String reference) async {
-    for (final letter in ['D', 'E', 'F', 'G']) {
-      final rootPath = '${letter[0]}:\\';
-      if (!Directory(rootPath).existsSync()) continue;
-      final probe = Directory(p.join(rootPath, 'bilimusic_reloc_probe'));
+    final candidates = [
+      if (Platform.isLinux) '/dev/shm',
+      if (Platform.isWindows)
+        for (final letter in ['D', 'E', 'F', 'G']) '$letter:\\',
+    ];
+    for (final path in candidates) {
+      final volume = Directory(path);
+      if (!volume.existsSync()) continue;
       try {
-        probe.createSync(recursive: true);
-        final source = File(p.join(probe.path, 'probe.bin'))
-          ..writeAsStringSync('x');
+        final probe = await volume.createTemp('bilimusic_reloc_probe_');
+        addTearDown(() => probe.delete(recursive: true));
+        final source = await File(p.join(probe.path, 'probe.bin'))
+            .writeAsString('x');
         final destination = p.join(reference, 'probe.bin');
-        await source.rename(destination);
-        // 同卷：rename 成功，不是我们要的卷。
+        try {
+          await source.rename(destination);
+        } on FileSystemException catch (error) {
+          // EXDEV (Linux) / ERROR_NOT_SAME_DEVICE (Windows).
+          if (error.osError?.errorCode == (Platform.isWindows ? 17 : 18)) {
+            return probe;
+          }
+          continue;
+        }
         await File(destination).delete();
       } on FileSystemException {
-        return probe;
-      } finally {
-        try {
-          probe.deleteSync(recursive: true);
-        } catch (_) {}
+        // 没有写权限的卷无法用作测试目录。
+        continue;
       }
     }
     return null;
@@ -225,6 +234,8 @@ void main() {
       ..createSync(recursive: true);
     final legacyDb = p.join(legacy.path, dbName);
     final targetDb = p.join(target.path, dbName);
+    // FFI 可能已在上一个测试中缓存默认目录，切换 cwd 不会重置缓存。
+    await databaseFactory.setDatabasesPath(legacy.path);
     await makeDatabase(legacyDb, seed: 'real-data');
     AppDatabase.directoryResolver = () async => target.path;
 
